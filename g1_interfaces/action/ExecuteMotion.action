@@ -1,0 +1,9 @@
+string motion_name
+string reservation_id
+---
+bool success
+string status
+int32 code
+string message
+---
+string status

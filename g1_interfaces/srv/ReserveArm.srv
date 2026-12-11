@@ -1,0 +1,6 @@
+# acquire=false releases this reservation
+string reservation_id
+bool acquire
+---
+bool success
+string message

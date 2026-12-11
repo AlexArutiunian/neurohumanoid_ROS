@@ -1,0 +1,10 @@
+string call_id
+string tool_name
+string arguments_json
+---
+bool success
+string status
+int32 code
+string message
+---
+string status
