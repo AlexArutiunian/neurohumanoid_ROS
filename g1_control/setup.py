@@ -19,6 +19,7 @@ setup(
     entry_points={'console_scripts': [
         'main_logic_node = g1_control.nodes.main_logic_node:main',
         'arm_control_node = g1_control.nodes.arm_control_node:main',
+        'camera_node = g1_control.nodes.camera_node:main',
         'duplex_node = g1_control.nodes.duplex_node:main',
         'mock_tracker_node = g1_control.nodes.mock_tracker_node:main',
     ]},
