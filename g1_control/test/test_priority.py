@@ -1,4 +1,4 @@
-from g1_control.priority import ArmReservation
+from g1_control.utils.priority import ArmReservation
 
 
 def test_tracking_has_priority():

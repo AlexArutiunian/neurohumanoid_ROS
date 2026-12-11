@@ -2,8 +2,8 @@ from rclpy.node import Node
 from std_srvs.srv import SetBool
 
 from g1_interfaces.srv import ReserveArm
-from .common import run
-from .priority import ArmReservation
+from ..utils.common import run
+from ..utils.priority import ArmReservation
 
 
 class MockTrackerNode(Node):

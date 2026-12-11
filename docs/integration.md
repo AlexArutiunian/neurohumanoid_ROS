@@ -47,7 +47,7 @@ MockTrackerNode только имитирует этот контракт. Не 
 В корне репозитория:
 
     source /opt/ros/humble/setup.bash
-    colcon build --symlink-install
+    colcon build
     source install/setup.bash
     ros2 launch g1_control bringup.launch.py
 
@@ -71,4 +71,4 @@ ROS 2 не является границей авторизации: резер�
 
 ## Структура пакета
 
-Файлы с суффиксом `_node.py` содержат ROS 2-ноды, а не полные проекты участников. `duplex_node.py` - адаптер голосового проекта Сергея; `main_logic_node.py` - координатор; `arm_control_node.py` - контроллер жестов; `mock_tracker_node.py` - тестовая имитация. `common.py` и `priority.py` - вспомогательные модули. Имена ROS 2-топиков, сервисов, actions и нод сохраняются.
+В `g1_control/nodes/` файлы с суффиксом `_node.py` содержат ROS 2-ноды, а не полные проекты участников. `duplex_node.py` - адаптер голосового проекта Сергея; `main_logic_node.py` - координатор; `arm_control_node.py` - контроллер жестов; `mock_tracker_node.py` - тестовая имитация. `g1_control/utils/` содержит вспомогательные модули `common.py` и `priority.py`. Имена ROS 2-топиков, сервисов, actions и нод сохраняются.

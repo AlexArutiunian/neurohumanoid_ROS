@@ -9,7 +9,7 @@ from rclpy.node import Node
 
 from g1_interfaces.action import ExecuteMotion
 from g1_interfaces.srv import ReserveArm
-from .common import finish, result, run, wait_result
+from ..utils.common import finish, result, run, wait_result
 
 
 EXECUTE_ACTION = 7106

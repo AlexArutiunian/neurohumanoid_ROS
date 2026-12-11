@@ -8,7 +8,7 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
 from g1_interfaces.action import ExecuteTool
-from .common import run
+from ..utils.common import run
 
 
 class DuplexNode(Node):

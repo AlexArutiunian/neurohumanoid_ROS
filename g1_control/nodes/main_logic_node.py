@@ -8,7 +8,7 @@ from std_srvs.srv import Trigger
 
 from g1_interfaces.action import ExecuteTool, ExecuteMotion
 from g1_interfaces.srv import ReserveArm
-from .common import finish, result, run, wait_result
+from ..utils.common import finish, result, run, wait_result
 
 
 class MainLogicNode(Node):
