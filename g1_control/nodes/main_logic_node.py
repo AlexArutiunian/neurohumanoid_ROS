@@ -73,7 +73,7 @@ class MainLogicNode(Node):
                 return finish(goal, result(ExecuteTool, 'unavailable',
                                            'arm or tracker unavailable'))
 
-            # трекинг в приоритете, никаких команд на его отключение
+            # трекер сам решает, может ли безопасно уступить управление
             self.pending_reservation = call.call_id
             reservation = self.reserve_arm(call.call_id, True)
             if not reservation.success:
@@ -90,8 +90,10 @@ class MainLogicNode(Node):
             motion.reservation_id = call.call_id
             handle = wait_result(self.arm.send_goal_async(motion), 4.0)
             if not handle.accepted:
-                return finish(goal, result(ExecuteTool, 'arm_goal_rejected',
-                                           'check reservation before release'))
+                message = 'arm goal rejected'
+                if not self.release_arm():
+                    message += '; reservation release not confirmed'
+                return finish(goal, result(ExecuteTool, 'arm_goal_rejected', message))
 
             reply = wait_result(handle.get_result_async(), 15.0).result
             message = reply.message
