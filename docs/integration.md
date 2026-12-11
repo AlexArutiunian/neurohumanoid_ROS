@@ -77,6 +77,38 @@ LocoTracker продолжает отслеживать цель, даже ко�
 
 MockTrackerNode только имитирует ответ трекера о возможности уступить управление. Не использовать его на физическом роботе.
 
+## Выбор нод при запуске
+
+Общий launch запускает только выбранные ноды. Все параметры необязательны, значения true/false.
+
+| Параметр | По умолчанию | Что запускает |
+|---|---|---|
+| main_logic | true | MainLogic |
+| arm | true | ArmControl в dry_run |
+| duplex | true | ROS 2-адаптер Duplex |
+| mock_tracker | true | тестовый трекер |
+| camera | false | реальные камеры |
+| tracker | false | внешний LocoTracker |
+| cv | false | внешний CV |
+| listen | false | внешний Listen |
+| speak | false | внешний Speak |
+
+Например, запустить только MainLogic и камеру:
+
+    ros2 launch g1_control bringup.launch.py camera:=true arm:=false duplex:=false mock_tracker:=false
+
+Для каждой ноды можно задать пакет и executable параметрами <имя>_package и <имя>_executable. Для tracker, cv, listen, speak их нужно указать при включении: реализации пока отсутствуют в этой репе. Пакеты должны быть установлены в доступном ROS 2 workspace и его setup.bash подключен перед запуском. Например, для будущего пакета CV (имена условные):
+
+    ros2 launch g1_control bringup.launch.py cv:=true cv_package:=my_cv cv_executable:=cv_node
+
+Для настоящего трекера обязательно mock_tracker:=false. Одновременно запускать их нельзя. Если включена нода без заданного пакета или executable, launch сообщает об ошибке до запуска процессов. Остальные ноды можно запускать отдельно, в том числе из других окружений, не включая их в общий launch.
+
+MainLogic и ArmControl в этом launch остаются в dry_run. CameraNode открывает физические камеры, а внешние пакеты могут управлять реальным оборудованием в зависимости от своей реализации. Этот launch не является проверкой безопасности реального робота.
+
+Список параметров:
+
+    ros2 launch g1_control bringup.launch.py --show-args
+
 ## Проверка без робота
 
 В корне репозитория:
