@@ -29,7 +29,7 @@ end_dialog остаётся локальной функцией. Для inspect_
 | /camera/down/depth/image_raw | sensor_msgs/Image, 16UC1 (мм) | CV |
 | /camera/down/camera_info | sensor_msgs/CameraInfo | CV |
 | /camera/get_snapshot | g1_interfaces/srv/GetSnapshot | Duplex |
-| /camera/error | std_msgs/String | диагностика |
+| /camera/error | std_msgs/String | диагностика; подписка MainLogic в плане |
 
 RGB и выровненная глубина RealSense имеют одинаковый timestamp и frame_id. Для получения координат относительно корпуса CV дополнительно нужны проверенные внешние параметры камер (TF); их пока не задаём. Нестандартные модели дисторсии RealSense сохраняются в camera_info как есть, их поддержку нужно проверить у потребителей.
 

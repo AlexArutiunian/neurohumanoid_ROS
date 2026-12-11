@@ -17,16 +17,35 @@
 <text x="510" y="90" font-size="12">1. Единственный владелец USB-вебкамеры и RealSense</text>
 <text x="510" y="106" font-size="12">2. Публикует RGB, Depth, CameraInfo; выдаёт свежий JPEG</text>
 <text x="510" y="122" font-size="12">3. Без нейросетей и управления движением</text>
-<g fill="none" stroke="#555" stroke-width="1.2" stroke-dasharray="6 4">
+<g fill="none" stroke="#555" stroke-width="1.3" stroke-dasharray="6 4">
 <path d="M720 135 V171 H20 V985 H109" marker-end="url(#a)"/>
 <path d="M245 171 V250" marker-end="url(#a)"/>
-<path d="M720 171 H1395 V643 H1368" marker-end="url(#a)"/>
 </g>
 <rect x="470" y="158" width="500" height="22" fill="white"/>
-<text x="720" y="173" text-anchor="middle" font-size="13">/camera/* : данные напрямую, не через MainLogic</text>
+<text x="720" y="173" text-anchor="middle" font-size="13">Topic: /camera/* (постоянный видеопоток)</text>
 <text x="251" y="204" font-size="12">RGB + Depth</text>
 <text x="30" y="979" font-size="11">RGB</text>
-<text x="1386" y="635" font-size="11" text-anchor="end">JPEG</text>
-<text x="1030" y="79" font-size="12">USB: OpenCV / V4L2</text>
-<text x="1030" y="96" font-size="12">RealSense: pyrealsense2</text>
+<g fill="none" stroke="#222" stroke-width="1.4">
+<path d="M1365 606 H1412 V83 H942" marker-end="url(#a)"/>
+<path d="M940 115 H1384 V656 H1367" marker-end="url(#a)"/>
+</g>
+<text x="1173" y="74" text-anchor="middle" font-size="13">Service: /camera/get_snapshot</text>
+<text x="1173" y="102" text-anchor="middle" font-size="12">Запрос: front / down / both</text>
+<text x="1173" y="130" text-anchor="middle" font-size="12">Ответ: JPEG (последний свежий кадр)</text>
+<g fill="none" stroke="#555" stroke-width="1.2" stroke-dasharray="2 4">
+<path d="M500 105 H390 V438" marker-end="url(#a)"/>
+<path d="M390 478 V499 H460 V520 H478" marker-end="url(#a)"/>
+</g>
+<ellipse cx="390" cy="458" rx="72" ry="20" fill="white" stroke="#555" stroke-dasharray="2 4"/>
+<text x="390" y="462" text-anchor="middle" font-size="13">camera/error</text>
+<text x="404" y="495" font-size="10">план: подписка</text>
+<text x="1050" y="153" font-size="11">USB: OpenCV / V4L2; RealSense: pyrealsense2</text>
+<g font-size="11">
+<path d="M1030 203 H1060" stroke="#555" stroke-dasharray="6 4" marker-end="url(#a)"/>
+<text x="1067" y="207">Topic: кадры</text>
+<path d="M1030 222 H1060" stroke="#222" marker-end="url(#a)"/>
+<text x="1067" y="226">Service: запрос / ответ</text>
+<path d="M1030 241 H1060" stroke="#555" stroke-dasharray="2 4" marker-end="url(#a)"/>
+<text x="1067" y="245">Topic: ошибки (подписка в плане)</text>
+</g>
 </g></svg>
