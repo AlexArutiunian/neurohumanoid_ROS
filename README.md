@@ -1,2 +1,1 @@
-# neurohumanoid_ROS
-neurohumanoid_ROS
+![Архитектура ROS 2](docs/architecture.svg)
