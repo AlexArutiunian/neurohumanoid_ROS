@@ -16,7 +16,7 @@ EXECUTE_ACTION = 7106
 WAVE_UNDER_HEAD = 25
 
 
-class ArmControl(Node):
+class ArmControlNode(Node):
     def __init__(self):
         super().__init__('arm_control')
         self.declare_parameter('dry_run', True)
@@ -109,4 +109,4 @@ class ArmControl(Node):
 
 
 def main(args=None):
-    run(ArmControl, args)
+    run(ArmControlNode, args)

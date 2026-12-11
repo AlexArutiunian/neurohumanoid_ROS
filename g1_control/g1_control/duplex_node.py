@@ -11,7 +11,7 @@ from g1_interfaces.action import ExecuteTool
 from .common import run
 
 
-class Duplex(Node):
+class DuplexNode(Node):
     # голосовой движок остаётся в SupSun13/g1-g1_keks_live
     # здесь только интерфейс function calling через MainLogic
     def __init__(self):
@@ -68,4 +68,4 @@ class Duplex(Node):
 
 
 def main(args=None):
-    run(Duplex, args)
+    run(DuplexNode, args)

@@ -6,7 +6,7 @@ from .common import run
 from .priority import ArmReservation
 
 
-class MockTracker(Node):
+class MockTrackerNode(Node):
     # тестовый трекер, не подключается к роботу
     def __init__(self):
         super().__init__('mock_tracker')
@@ -35,4 +35,4 @@ class MockTracker(Node):
 
 
 def main(args=None):
-    run(MockTracker, args)
+    run(MockTrackerNode, args)

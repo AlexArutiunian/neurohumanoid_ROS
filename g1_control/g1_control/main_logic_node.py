@@ -11,7 +11,7 @@ from g1_interfaces.srv import ReserveArm
 from .common import finish, result, run, wait_result
 
 
-class MainLogic(Node):
+class MainLogicNode(Node):
     def __init__(self):
         super().__init__('main_logic')
         group = ReentrantCallbackGroup()
@@ -127,4 +127,4 @@ class MainLogic(Node):
 
 
 def main(args=None):
-    run(MainLogic, args)
+    run(MainLogicNode, args)

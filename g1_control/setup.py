@@ -16,9 +16,9 @@ setup(
     description='G1 ROS 2 control',
     license='MIT',
     entry_points={'console_scripts': [
-        'main_logic = g1_control.main_logic:main',
-        'arm_control = g1_control.arm_control:main',
-        'duplex = g1_control.duplex:main',
-        'mock_tracker = g1_control.mock_tracker:main',
+        'main_logic_node = g1_control.main_logic_node:main',
+        'arm_control_node = g1_control.arm_control_node:main',
+        'duplex_node = g1_control.duplex_node:main',
+        'mock_tracker_node = g1_control.mock_tracker_node:main',
     ]},
 )
