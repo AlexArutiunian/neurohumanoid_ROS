@@ -18,6 +18,7 @@ from std_srvs.srv import Trigger
 from soarm_interfaces.action import ExecuteTool
 from soarm_interfaces.srv import GetSnapshot
 
+from ..utils.audio_output import configure_output
 from ..utils.common import run
 
 
@@ -154,6 +155,7 @@ def audio_bridge(args=None):
     spin.start()
     mic = speaker = None
     try:
+        configure_output(sink)
         source = os.getenv('PULSE_SOURCE', '@DEFAULT_SOURCE@')
         mic = subprocess.Popen(['parec', '--device=' + source, *audio], stdout=subprocess.PIPE)
         speaker = subprocess.Popen(

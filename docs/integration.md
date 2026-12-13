@@ -66,3 +66,5 @@ MainLogic принимает действия `presentation_start`, `presentatio
 Проверка пути через MainLogic:
 
     ros2 action send_goal /main_logic/execute_tool soarm_interfaces/action/ExecuteTool "{call_id: pres-1, tool_name: presentation_start, arguments_json: '{}'}"
+
+При запуске Duplex можно автоматически настроить динамик. `ABU_OUTPUT_VOLUME=100` выставляет громкость и снимает mute у PULSE_SINK и ABU_PHYSICAL_SINK (по умолчанию системный выход). Допустимы значения 0..100. Необязательные ABU_ALSA_CARD и ABU_ALSA_CONTROL вместе задают аппаратный регулятор, который нужно выставить в 0 dB. Имена карты и регулятора зависят от компьютера. Без ABU_OUTPUT_VOLUME нода сохраняет текущие настройки. Настройки применяются при запуске и сохраняются после выхода.
