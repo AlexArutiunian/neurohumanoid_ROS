@@ -43,6 +43,14 @@ class MainLogicNode(Node):
         if goal.tool_name in ('wave_hand', 'ArmHello'):
             if args not in ({'intent': 'greeting'}, {'intent': 'requested'}):
                 return GoalResponse.REJECT
+        elif goal.tool_name == 'presentation_goto':
+            if (
+                not isinstance(args, dict)
+                or set(args) != {'slide'}
+                or type(args['slide']) is not int
+                or not 1 <= args['slide'] <= 999999
+            ):
+                return GoalResponse.REJECT
         elif goal.tool_name in (
             'presentation_start',
             'presentation_next',
@@ -77,6 +85,8 @@ class MainLogicNode(Node):
                     return finish(goal, result(ExecuteTool, 'unavailable', 'presentation unavailable'))
                 request = PresentationCommand.Request()
                 request.command = call.tool_name.removeprefix('presentation_')
+                if request.command == 'goto':
+                    request.command += ' ' + str(json.loads(call.arguments_json)['slide'])
                 reply = wait_result(self.presentation.call_async(request), 4.0)
                 status = 'ok' if reply.success else 'rejected'
                 return finish(goal, result(ExecuteTool, status, reply.message))

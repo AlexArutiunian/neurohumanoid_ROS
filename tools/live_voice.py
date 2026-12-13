@@ -13,6 +13,7 @@ import uuid
 import wave
 from contextlib import suppress
 
+from narration import INSTRUCTIONS, Narration, slide_command
 from voice_gate import WakePhrase, contradicts_end, end_request, wave_intent, wave_request
 from websockets.exceptions import ConnectionClosed, WebSocketException
 from websockets.sync.client import connect
@@ -245,7 +246,7 @@ class Calls:
         send({'type': 'response.create'})
 
 
-def session(ws, events, robot, greeting):
+def session(ws, events, robot, greeting, slide=None, talk=None):
     def send(event):
         ws.send(json.dumps(event))
 
@@ -258,7 +259,25 @@ def session(ws, events, robot, greeting):
         finally:
             events.put((ws, {'type': 'session.closed'}))
 
-    send({'type': 'session.start', 'session': SESSION})
+    if slide and talk is None:
+        talk = Narration()
+    config = SESSION
+    if talk:
+        config = dict(
+            model=SESSION['model'],
+            audio=SESSION['audio'],
+            instructions=INSTRUCTIONS,
+            delegation={'type': 'client'},
+            store=False,
+            input=[
+                {
+                    'type': 'message',
+                    'role': 'user',
+                    'content': [{'type': 'input_text', 'text': 'Начинай доклад по командам ведущего.'}],
+                }
+            ],
+        )
+    send({'type': 'session.start', 'session': config})
     while True:
         event = json.loads(ws.recv(timeout=10))
         if event['type'] == 'session.started':
@@ -282,13 +301,19 @@ def session(ws, events, robot, greeting):
     if greeting:
         calls.wave(robot, uuid.uuid4().hex, {'intent': 'greeting'}, local=True)
     last_input = last_output = playback_end = last_voice = time.monotonic()
+    if talk:
+        talk.show(slide, send, last_input)
     text = spoken = ''
     end_ms = None
-    wave_checked = True
+    input_checked = True
     while True:
         now = time.monotonic()
         if now - last_input > 0.55 and end_request(text):
+            if talk:
+                robot({'navigate': 'stop', 'revision': slide['revision']})
             return 'end transcript'
+        if talk and input_checked:
+            talk.tick(now, last_voice, send, robot)
         if calls.snapshot and now >= calls.snapshot_deadline:
             calls.photo_result(send, calls.snapshot, None)
         # Both waits are bounded. Explicit end requests still take priority.
@@ -299,10 +324,19 @@ def session(ws, events, robot, greeting):
                 f'estimated playback ended {now - last_voice:.2f}s ago',
                 flush=True,
             )
+            if talk:
+                robot({'navigate': 'pause', 'revision': slide['revision']})
             return 'idle timeout'
-        if not wave_checked and now - last_input >= 0.65:
-            wave_checked = True
-            if now - last_input < 1.5 and not calls.searching and not calls.snapshot and wave_request(text):
+        if not input_checked and now - last_input >= 0.65:
+            input_checked = True
+            if talk:
+                command = slide_command(text)
+                if command == 'resume' and not talk.review:
+                    continue
+                if command is not None and not talk.waiting and now - last_input < 2:
+                    talk.waiting = True
+                    robot({'navigate': command, 'revision': talk.revision})
+            elif now - last_input < 1.5 and not calls.searching and not calls.snapshot and wave_request(text):
                 calls.wave(robot, uuid.uuid4().hex, {'intent': 'requested'}, local=True)
         try:
             source, event = events.get(timeout=0.2)
@@ -313,6 +347,21 @@ def session(ws, events, robot, greeting):
                 raise EOFError(event['error'])
             if 'audio' in event:
                 send({'type': 'session.input_audio.append', 'audio': event['audio']})
+            elif 'slide' in event:
+                page = event['slide']
+                if talk:
+                    if page['state'] != 'running':
+                        slide.update(page)
+                        return 'presentation ' + page['state']
+                    if page['revision'] != slide['revision'] and not end_request(text):
+                        text, end_ms, input_checked = '', None, True
+                    slide.update(page)
+                    talk.show(page, send, time.monotonic())
+                elif page.get('ready'):
+                    robot({'narrated': '!' + page['revision']})
+            elif talk and event.get('navigation_failed') == talk.revision and talk.revision:
+                talk.start_answer(now)
+                send({'type': 'session.commentary.append', 'delegation_id': None, 'content': event['message']})
             elif 'snapshot' in event:
                 calls.photo_result(send, event['snapshot'], event['jpeg'])
             elif calls.waiting and event.get('reserved') == calls.waiting:
@@ -329,6 +378,13 @@ def session(ws, events, robot, greeting):
             continue
         now = time.monotonic()
         kind = event['type']
+        if talk and kind in ('session.output_audio.delta', 'session.output_transcript.delta'):
+            if (
+                talk.waiting
+                or (talk.review and not talk.answering)
+                or (not input_checked and slide_command(text) is not None)
+            ):
+                continue
         if kind == 'session.output_audio.delta':
             if end_request(text):
                 continue
@@ -338,6 +394,8 @@ def session(ws, events, robot, greeting):
             playback_end = max(playback_end, time.monotonic() + SINK_LATENCY) + len(pcm) / PCM_RATE
             for trailing, sample in enumerate(pcm[::-8]):
                 if abs(sample) > 256:
+                    if talk:
+                        talk.audible_seconds += len(pcm) / PCM_RATE
                     last_voice = playback_end - trailing * 8 / PCM_RATE
                     break
             robot({'audio': event['delta']})
@@ -351,15 +409,26 @@ def session(ws, events, robot, greeting):
                 (begin - end_ms) / 1000 if isinstance(begin, int) and isinstance(end_ms, int) else now - last_input
             )
             end_ms = event.get('end_ms')
-            if gap > 1.4 or (gap > 0.45 and text.rstrip().endswith(('.', '!', '?'))):
+            if (
+                (talk and input_checked and gap > 0.45)
+                or gap > 1.4
+                or (gap > 0.45 and text.rstrip().endswith(('.', '!', '?')))
+            ):
                 text = ''
             text = (text + delta)[-512:]
             if delta.strip():
-                last_input, spoken, wave_checked = now, '', False
+                last_input, spoken, input_checked = now, '', False
+                if talk:
+                    talk.interrupt(now, text)
         elif kind == 'session.output_transcript.delta':
             spoken = (spoken + event['delta'])[-300:]
             if event['delta'].strip():
                 last_output = now
+            if talk:
+                talk.spoken += event['delta']
+                if event['delta'].strip():
+                    talk.last = now
+                continue
             # A standalone spoken goodbye must also close the socket if delegation was missed.
             if (
                 not calls.snapshot
@@ -371,7 +440,7 @@ def session(ws, events, robot, greeting):
                 )
             ):
                 return 'end farewell'
-        elif kind == 'response.event' and calls.event(event, send, robot, text, last_input):
+        elif kind == 'response.event' and not talk and calls.event(event, send, robot, text, last_input):
             return 'end tool'
         elif kind == 'error':
             raise RuntimeError(event.get('error', {}).get('code', 'Live error'))
@@ -417,8 +486,10 @@ def listen(command, key, gate):
         print(json.dumps(event), file=bridge.stdin, flush=True)
 
     threading.Thread(target=capture, daemon=True).start()
+    presenter = None
     try:
         while True:
+            slide = None
             print('Offline Vosk: Привет, Абу', flush=True)
             while True:
                 source, event = events.get()
@@ -426,11 +497,15 @@ def listen(command, key, gate):
                     continue
                 if 'error' in event:
                     raise EOFError(event['error'])
+                if event.get('slide', {}).get('ready'):
+                    slide, greeting = event['slide'], b''
+                    break
                 if 'audio' in event:
                     greeting = gate.feed(base64.b64decode(event['audio']))
                     if greeting:
                         break
-            print('Wake phrase detected', flush=True)
+            print('Presentation' if slide else 'Wake phrase detected', flush=True)
+            reason = 'disconnected'
             try:
                 with connect(
                     'wss://api.openai.com/v1/live/sessions',
@@ -439,7 +514,10 @@ def listen(command, key, gate):
                     additional_headers={'Authorization': 'Bearer ' + key},
                 ) as ws:
                     try:
-                        reason = session(ws, events, robot, greeting)
+                        # Keep the unread paragraph across a pause in questions mode.
+                        if slide and not slide.get('return_slide'):
+                            presenter = Narration()
+                        reason = session(ws, events, robot, greeting, slide, presenter if slide else None)
                         print('Live ended:', reason, flush=True)
                     finally:
                         with suppress(ConnectionClosed):
@@ -450,12 +528,21 @@ def listen(command, key, gate):
                 code = str(exc) if isinstance(exc, RuntimeError) else ''
                 if not re.fullmatch(r'[a-z][a-z0-9_.]{0,63}', code):
                     code = type(exc).__name__
+                reason = code
                 print('Live unavailable:', code, file=sys.stderr)
-            # Ignore queued frames from the previous conversation, including playback.
+            finally:
+                if slide and slide.get('ready') and reason not in ('end transcript', 'idle timeout'):
+                    robot({'narrated': '!' + slide['revision'], 'reason': reason})
+            # Discard old microphone audio but preserve a quick pause/resume.
+            pending_slide = None
             while not events.empty():
                 source, event = events.get_nowait()
                 if source is None and 'error' in event:
                     raise EOFError(event['error'])
+                if source is None and 'slide' in event:
+                    pending_slide = event
+            if pending_slide and pending_slide['slide'].get('ready'):
+                events.put((None, pending_slide))
     finally:
         with suppress(BrokenPipeError):
             bridge.stdin.close()

@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Read the wrist ROS topic and serve a fresh JPEG; never opens the camera."""
 
 import json

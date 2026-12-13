@@ -8,6 +8,11 @@ setup(
     data_files=[
         ('share/ament_index/resource_index/packages', ['resource/soarm_control']),
         ('share/soarm_control', ['package.xml']),
+        ('share/soarm_control/presentations', ['../presentations/abu.pptx']),
+        (
+            'lib/soarm_control/voice',
+            ['../tools/live_voice.py', '../tools/voice_gate.py', '../tools/narration.py'],
+        ),
         ('share/soarm_control/launch', ['launch/bringup.launch.py']),
         (
             'share/soarm_control/config',
@@ -18,6 +23,7 @@ setup(
             ],
         ),
     ],
+    scripts=['../tools/wrist_preview.py', '../tools/start-voice'],
     install_requires=['setuptools'],
     zip_safe=True,
     maintainer='Neurohumanoid',

@@ -23,3 +23,5 @@ driver.yaml
 operating_limits.json
 tracker-status.json
 orientation.json
+mount.json
+bringup.json

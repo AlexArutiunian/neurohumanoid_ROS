@@ -6,7 +6,7 @@ CameraNode поддерживает USB/V4L2 и опциональный RealSen
 
 ROS 2 Humble, colcon, зависимости `soarm_control/package.xml`. Для RealSense нужен `pyrealsense2` именно в Python-окружении ROS. Для чтения суставов нужны NumPy и `feetech-servo-sdk` в отдельном выбранном Python-окружении; ROS в этом процессе не требуется.
 
-YuNet ONNX необходимо получить отдельно из [OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet), соблюдая лицензию модели. Выбирайте версию, совместимую с OpenCV: модель 2023mar требует OpenCV >=4.8. Модель и персональная база лиц в Git не включаются.
+[Установщик](../tools/setup.bash) получает YuNet ONNX из [OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet). Для ручной установки используйте модель 2023mar с OpenCV 4.8 или новее. Соблюдайте лицензию модели. Модель и персональная база лиц в Git не включаются.
 
 В ROS workspace с клоном в `src/neurohumanoid_ROS`:
 

@@ -1,0 +1,20 @@
+# Generated into local/driver.yaml. Use the calibration and limits for this arm.
+motor_driver:
+  ros__parameters:
+    dry_run: true
+    port: ''
+    calibration_file: '@LOCAL@/calibration.json'
+    mount_file: '@LOCAL@/mount.json'
+    operating_limits_file: '@LOCAL@/operating_limits.json'
+    orientation_output: '@LOCAL@/orientation.json'
+    status_output: '@LOCAL@/tracker-status.json'
+    tracking_joints: [shoulder_pan, elbow_flex, wrist_flex]
+    range_mode: operating
+    allow_arm_hello: true
+    adopt_existing_hold: false
+    fast_arm_hello: false
+    wrist_speed_deg_s: 12.0
+    acceleration_deg_s2: 12.0
+    margin_ticks: 20
+    max_temperature: 60
+    temperature_warning: 50

@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Launch prefix: interpreter, installed duplex_audio, ROS arguments.
+set -eo pipefail
+python=$1
+shift
+local_dir=${SOARM_LOCAL:-$HOME/.config/soarm}
+mkdir -p "$local_dir"
+exec 8>"$local_dir/audio.lock"
+flock -n 8 || { echo 'Duplex already running' >&2; exit 1; }
+export VOSK_MODEL="$local_dir/models/vosk-model-small-ru-0.22"
+export GOODBYE_WAV="$local_dir/prompts/goodbye.wav" ARM_PROMPTS="$local_dir/prompts"
+if [[ -f "$local_dir/voice.env" ]]; then
+    set -a
+    source "$local_dir/voice.env"
+    set +a
+fi
+: "${OPENAI_API_KEY:?Set OPENAI_API_KEY in local/voice.env}"
+# Only JSON from duplex_audio may go to the client's input pipe.
+export RCUTILS_LOGGING_USE_STDOUT=0
+exec "$python" -u "$(dirname "$0")/voice/live_voice.py" -- "$python" -u "$@"

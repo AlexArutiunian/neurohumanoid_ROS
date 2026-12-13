@@ -1,0 +1,14 @@
+{
+  "node_python": "@LOCAL@/venv/bin/python",
+  "driver_params": "@LOCAL@/simulation.yaml",
+  "camera": "true",
+  "camera_backend": "realsense",
+  "camera_flip": "true",
+  "orientation_file": "@LOCAL@/orientation.json",
+  "cv": "true",
+  "face_model": "@LOCAL@/models/face_detection_yunet_2023mar.onnx",
+  "preview": "true",
+  "preview_host": "127.0.0.1",
+  "voice": "false",
+  "presentation": "true"
+}

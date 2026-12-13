@@ -151,6 +151,40 @@ def audio_bridge(args=None):
     audio = ['--raw', '--format=s16le', '--rate=16000', '--channels=1', '--latency-msec=60']
     sink = os.getenv('PULSE_SINK', '@DEFAULT_SINK@')
     node.create_subscription(String, '/loco/status', arm_status, 1)
+    narrated = node.create_publisher(String, '/presentation/narrated', 10)
+    presenting = False
+    revision = None
+
+    def slide_status(msg):
+        nonlocal presenting, revision
+        slide = json.loads(msg.data)
+        presenting = slide.get('state') == 'running' and 'revision' in slide
+        revision = slide['revision'] if presenting and slide.get('ready') else None
+        send(slide=slide)
+
+    def navigated(source, command, future):
+        reply = future.result()
+        if reply['status'] != 'ok':
+            if command in ('stop', 'pause'):
+                narrated.publish(String(data='!' + source))
+                return
+            reason = {
+                'first slide': 'Это первый слайд.',
+                'last slide': 'Это последний слайд.',
+                'slide out of range': 'Такого слайда нет.',
+            }
+            send(
+                navigation_failed=source, message=reason.get(reply.get('message'), 'Не удалось переключить слайд.')
+            )
+
+    def check_screen():
+        nonlocal presenting
+        if presenting and not node.count_publishers('/presentation/status'):
+            presenting = False
+            send(slide={'state': 'offline', 'ready': False})
+
+    node.create_subscription(String, '/presentation/status', slide_status, 10)
+    node.create_timer(1.0, check_screen)
     spin = threading.Thread(target=spin_ros, daemon=True)
     spin.start()
     mic = speaker = None
@@ -166,6 +200,25 @@ def audio_bridge(args=None):
             event = json.loads(line)
             if 'audio' in event:
                 speaker.stdin.write(base64.b64decode(event['audio'], validate=True))
+            elif 'navigate' in event:
+                token, command = event['revision'], event['navigate']
+                args = {}
+                if type(command) is int:
+                    args, command = {'slide': command}, 'goto'
+                if (
+                    presenting
+                    and token
+                    and (token == revision or command == 'stop')
+                    and command in ('previous', 'next', 'goto', 'resume', 'pause', 'stop')
+                ):
+                    future = node.request_tool(
+                        f'slide-{token}-{command}-{event["navigate"]}', 'presentation_' + command, args
+                    )
+                    future.add_done_callback(partial(navigated, token, command))
+            elif 'narrated' in event:
+                if event['narrated'].startswith('!'):
+                    node.get_logger().warning('Presentation ended: ' + event.get('reason', 'dialog busy'))
+                narrated.publish(String(data=event['narrated']))
             elif 'snapshot' in event:
                 node.inspect_scene(event['snapshot'], send)
             elif 'call_id' in event:

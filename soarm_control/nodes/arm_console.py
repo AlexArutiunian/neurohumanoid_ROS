@@ -13,6 +13,16 @@ from std_msgs.msg import String
 from soarm_interfaces.srv import OperatorSession
 
 
+def fault_status(state):
+    fault = state.get('fault') or 'none'
+    joint, _, reason = fault.partition(': ')
+    if not reason.startswith('overtemperature'):
+        return f'fault={fault}'
+    temp = state.get('health', {}).get(joint, {}).get('temperature')
+    latest = f'{temp}°C' if temp is not None else 'нет данных'
+    return f'{joint} последнее показание={latest} | причина остановки={fault}'
+
+
 def main():
     if not sys.stdin.isatty():
         raise SystemExit('Запусти в терминале или через ssh -t')
@@ -33,7 +43,19 @@ def main():
             print(reply.message, flush=True)
         return reply.success
 
-    node.create_subscription(String, '/loco/status', lambda msg: state.update(json.loads(msg.data)), 1)
+    def on_status(msg):
+        nonlocal state
+        new = json.loads(msg.data)
+        fault = new.get('fault') or ''
+        if ': overtemperature' in fault and not state.get('fault') and state.get('health'):
+            joint = fault.partition(':')[0]
+            prev = state['health'].get(joint, {}).get('temperature')
+            node.get_logger().warning(
+                f'{fault} | previous status: {joint}={prev} C at {state.get("stamp")}, fault at {new.get("stamp")}'
+            )
+        state = new
+
+    node.create_subscription(String, '/loco/status', on_status, 1)
     active = False
     last = 0.0
     try:
@@ -63,9 +85,9 @@ def main():
                         f'target={state.get("wrist_target")} origin={state["return_origin"]} '
                     )
                 print(
-                    f'mode={state["mode"]} tracking={state.get("tracking_enabled")} '
+                    f'mode={state["mode"]} dry_run={state.get("dry_run")} tracking={state.get("tracking_enabled")} '
                     f'face_frames={state.get("stable_targets")} error_px={state.get("error_px")} '
-                    f'{wrist}fault={state.get("fault") or "none"}',
+                    f'{wrist}{fault_status(state)}',
                     flush=True,
                 )
                 last = time.monotonic()
