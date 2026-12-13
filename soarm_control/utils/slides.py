@@ -41,10 +41,17 @@ poll();
 
 def render(path):
     from pptx import Presentation
+    from pptx.enum.shapes import PP_PLACEHOLDER
 
     slides = []
     for slide in Presentation(str(path)).slides:
-        lines = [sh.text.strip() for sh in slide.shapes if sh.has_text_frame and sh.text.strip()]
+        lines = [
+            sh.text.strip()
+            for sh in slide.shapes
+            if sh.has_text_frame
+            and sh.text.strip()
+            and not (sh.is_placeholder and sh.placeholder_format.type == PP_PLACEHOLDER.SLIDE_NUMBER)
+        ]
         notes = slide.notes_slide.notes_text_frame if slide.has_notes_slide else None
         slides.append(
             dict(title=lines[0] if lines else '', text='\n'.join(lines[1:]), notes=notes.text if notes else '')

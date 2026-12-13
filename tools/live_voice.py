@@ -13,7 +13,8 @@ import uuid
 import wave
 from contextlib import suppress
 
-from narration import INSTRUCTIONS, Narration, slide_command
+import numpy as np
+from narration import HEARING, INSTRUCTIONS, INVITATION, Narration, slide_command
 from voice_gate import WakePhrase, contradicts_end, end_request, wave_intent, wave_request
 from websockets.exceptions import ConnectionClosed, WebSocketException
 from websockets.sync.client import connect
@@ -246,6 +247,56 @@ class Calls:
         send({'type': 'response.create'})
 
 
+class PresentationMic:
+    """Keep the freshest PCM block. Never catch up a queue by sending audio faster than real time."""
+
+    def __init__(self, now):
+        self.started = self.due = now
+        self.pending = None
+        self.reference = b''
+
+    def played(self, pcm):
+        self.reference = (self.reference + pcm.tobytes())[-2 * PCM_RATE :]
+
+    def push(self, event, now):
+        stamp = event.get('captured', now)
+        if stamp >= self.started and now - stamp < 0.24:
+            self.pending = (stamp, event['audio'])
+
+    def pump(self, now, send):
+        if self.pending is None:
+            return 0.2
+        if now < self.due:
+            return self.due - now
+        stamp, audio = self.pending
+        self.pending = None
+        if now - stamp >= 0.24:
+            return 0.2
+        raw = base64.b64decode(audio)
+        if not raw:
+            return 0.2
+        if self.is_echo(raw):
+            audio = base64.b64encode(bytes(len(raw))).decode()
+        send({'type': 'session.input_audio.append', 'audio': audio})
+        # Keep a sample clock with 2 ms of scheduling tolerance, never a backlog.
+        self.due = max(self.due, now - 0.002) + len(raw) / (2 * PCM_RATE)
+        return 0.2
+
+    def is_echo(self, raw):
+        # Compare against recent speaker PCM at every possible delay. Keep unrelated speech.
+        if len(raw) < 640 or len(self.reference) < len(raw):
+            return False
+        mic = np.frombuffer(raw, '<i2').astype('f')
+        out = np.frombuffer(self.reference, '<i2').astype('f')
+        power = mic @ mic
+        if not power:
+            return False
+        scores = np.correlate(out, mic, mode='valid')
+        i = int(np.abs(scores).argmax())
+        match = out[i : i + len(mic)]
+        return scores[i] ** 2 > 0.5 * power * (match @ match)
+
+
 def session(ws, events, robot, greeting, slide=None, talk=None):
     def send(event):
         ws.send(json.dumps(event))
@@ -273,7 +324,14 @@ def session(ws, events, robot, greeting, slide=None, talk=None):
                 {
                     'type': 'message',
                     'role': 'user',
-                    'content': [{'type': 'input_text', 'text': 'Начинай доклад по командам ведущего.'}],
+                    'content': [
+                        {
+                            'type': 'input_text',
+                            'text': 'Остаёмся на слайде для вопросов. Жди вопроса слушателя.'
+                            if slide.get('return_slide')
+                            else 'Начинай доклад по командам ведущего.',
+                        }
+                    ],
                 }
             ],
         )
@@ -295,12 +353,14 @@ def session(ws, events, robot, greeting, slide=None, talk=None):
                 'audio': base64.b64encode(greeting[offset : offset + 2560]).decode(),
             }
         )
-    send({'type': 'session.input_audio.append', 'audio': base64.b64encode(bytes(9600)).decode()})
+    if not talk:
+        send({'type': 'session.input_audio.append', 'audio': base64.b64encode(bytes(9600)).decode()})
     # The wake clip passed the local two-word Vosk gate. Use the same ROS
     # reservation and duplicate guard as any subsequent model invocation.
     if greeting:
         calls.wave(robot, uuid.uuid4().hex, {'intent': 'greeting'}, local=True)
     last_input = last_output = playback_end = last_voice = time.monotonic()
+    mic = PresentationMic(last_input) if talk else None
     if talk:
         talk.show(slide, send, last_input)
     text = spoken = ''
@@ -312,8 +372,6 @@ def session(ws, events, robot, greeting, slide=None, talk=None):
             if talk:
                 robot({'navigate': 'stop', 'revision': slide['revision']})
             return 'end transcript'
-        if talk and input_checked:
-            talk.tick(now, last_voice, send, robot)
         if calls.snapshot and now >= calls.snapshot_deadline:
             calls.photo_result(send, calls.snapshot, None)
         # Both waits are bounded. Explicit end requests still take priority.
@@ -325,28 +383,45 @@ def session(ws, events, robot, greeting, slide=None, talk=None):
                 flush=True,
             )
             if talk:
+                if talk.review:
+                    print(
+                        f'Пауза на слайде {slide["slide"]}. S + Enter — снова слушать вопросы. '
+                        f'Ещё раз S — продолжить со слайда {slide["return_slide"]}.',
+                        flush=True,
+                    )
                 robot({'navigate': 'pause', 'revision': slide['revision']})
             return 'idle timeout'
+        if talk and input_checked:
+            talk.tick(now, last_voice, send, robot)
         if not input_checked and now - last_input >= 0.65:
             input_checked = True
             if talk:
                 command = slide_command(text)
+                if command is None and talk.review and talk.answering:
+                    print(f'Слайд {slide["slide"]}. Распознана реплика слушателя.', flush=True)
                 if command == 'resume' and not talk.review:
                     continue
                 if command is not None and not talk.waiting and now - last_input < 2:
+                    if command in ('discuss', 'hearing'):
+                        # Goto the current slide to enter ROS review mode and retain the bookmark.
+                        talk.invitation = HEARING if command == 'hearing' else INVITATION
+                        command = slide['slide']
                     talk.waiting = True
                     robot({'navigate': command, 'revision': talk.revision})
             elif now - last_input < 1.5 and not calls.searching and not calls.snapshot and wave_request(text):
                 calls.wave(robot, uuid.uuid4().hex, {'intent': 'requested'}, local=True)
         try:
-            source, event = events.get(timeout=0.2)
+            source, event = events.get(timeout=mic.pump(time.monotonic(), send) if mic else 0.2)
         except queue.Empty:
             continue
         if source is None:
             if 'error' in event:
                 raise EOFError(event['error'])
             if 'audio' in event:
-                send({'type': 'session.input_audio.append', 'audio': event['audio']})
+                if mic:
+                    mic.push(event, time.monotonic())
+                else:
+                    send({'type': 'session.input_audio.append', 'audio': event['audio']})
             elif 'slide' in event:
                 page = event['slide']
                 if talk:
@@ -378,10 +453,18 @@ def session(ws, events, robot, greeting, slide=None, talk=None):
             continue
         now = time.monotonic()
         kind = event['type']
+        if talk and kind == 'session.delegation.created':
+            delegation = event['delegation']
+            if delegation['target'] == 'client' and talk.answering:
+                talk.delegation = delegation['id']
+                if talk.review:
+                    talk.ground_answer(send)
+            continue
         if talk and kind in ('session.output_audio.delta', 'session.output_transcript.delta'):
             if (
                 talk.waiting
-                or (talk.review and not talk.answering)
+                or talk.repeating
+                or (talk.review and not (talk.answering or talk.inviting))
                 or (not input_checked and slide_command(text) is not None)
             ):
                 continue
@@ -395,9 +478,13 @@ def session(ws, events, robot, greeting, slide=None, talk=None):
             for trailing, sample in enumerate(pcm[::-8]):
                 if abs(sample) > 256:
                     if talk:
+                        if talk.review and talk.answering and not talk.audible_seconds:
+                            print('Началось воспроизведение ответа на вопрос.', flush=True)
                         talk.audible_seconds += len(pcm) / PCM_RATE
                     last_voice = playback_end - trailing * 8 / PCM_RATE
                     break
+            if mic:
+                mic.played(pcm)
             robot({'audio': event['delta']})
             if calls.awaiting_audio:
                 print(f'First audio after ArmHello request: {time.monotonic() - calls.last:.3f}s', flush=True)
@@ -419,15 +506,13 @@ def session(ws, events, robot, greeting, slide=None, talk=None):
             if delta.strip():
                 last_input, spoken, input_checked = now, '', False
                 if talk:
-                    talk.interrupt(now, text)
+                    input_checked = not (end_request(text) or talk.interrupt(now, text, send))
         elif kind == 'session.output_transcript.delta':
             spoken = (spoken + event['delta'])[-300:]
             if event['delta'].strip():
                 last_output = now
             if talk:
-                talk.spoken += event['delta']
-                if event['delta'].strip():
-                    talk.last = now
+                talk.transcribe(event['delta'], now)
                 continue
             # A standalone spoken goodbye must also close the socket if delegation was missed.
             if (
@@ -478,7 +563,10 @@ def listen(command, key, gate):
     def capture():
         try:
             for line in bridge.stdout:
-                events.put((None, json.loads(line)))
+                event = json.loads(line)
+                if 'audio' in event:
+                    event['captured'] = time.monotonic()
+                events.put((None, event))
         finally:
             events.put((None, {'error': 'Duplex stopped'}))
 
@@ -497,6 +585,8 @@ def listen(command, key, gate):
                     continue
                 if 'error' in event:
                     raise EOFError(event['error'])
+                if event.get('slide', {}).get('state') in ('idle', 'finished'):
+                    presenter = None
                 if event.get('slide', {}).get('ready'):
                     slide, greeting = event['slide'], b''
                     break
@@ -514,15 +604,15 @@ def listen(command, key, gate):
                     additional_headers={'Authorization': 'Bearer ' + key},
                 ) as ws:
                     try:
-                        # Keep the unread paragraph across a pause in questions mode.
-                        if slide and not slide.get('return_slide'):
+                        if slide and presenter is None:
                             presenter = Narration()
                         reason = session(ws, events, robot, greeting, slide, presenter if slide else None)
                         print('Live ended:', reason, flush=True)
                     finally:
                         with suppress(ConnectionClosed):
                             ws.send(json.dumps({'type': 'session.close'}))
-                    play_goodbye(robot, reason)
+                    if not (slide and reason == 'idle timeout'):
+                        play_goodbye(robot, reason)
             except (OSError, RuntimeError, WebSocketException) as exc:
                 # Only expose a short server error code, never the payload or credentials.
                 code = str(exc) if isinstance(exc, RuntimeError) else ''
@@ -530,17 +620,36 @@ def listen(command, key, gate):
                     code = type(exc).__name__
                 reason = code
                 print('Live unavailable:', code, file=sys.stderr)
-            finally:
-                if slide and slide.get('ready') and reason not in ('end transcript', 'idle timeout'):
+            pending_slide = None
+            if slide and presenter:
+                if slide['state'] in ('idle', 'finished') or reason == 'end transcript':
+                    presenter = None
+                else:
+                    presenter.checkpoint()
+            if slide and slide.get('ready') and reason not in ('end transcript', 'idle timeout'):
+                if (
+                    reason == 'input_audio_rate_limit_exceeded'
+                    and presenter
+                    and not presenter.reconnected
+                    and not slide.get('return_slide')
+                ):
+                    # One bounded recovery for a running lecture. New ROS status below
+                    # supersedes this retry if the screen closes or the operator pauses.
+                    presenter.reconnected = True
+                    print('Лимит аудиопотока. Одна попытка продолжить с места остановки.', flush=True)
+                    time.sleep(3)
+                    pending_slide = {'slide': slide}
+                else:
                     robot({'narrated': '!' + slide['revision'], 'reason': reason})
             # Discard old microphone audio but preserve a quick pause/resume.
-            pending_slide = None
             while not events.empty():
                 source, event = events.get_nowait()
                 if source is None and 'error' in event:
                     raise EOFError(event['error'])
                 if source is None and 'slide' in event:
                     pending_slide = event
+                    if event['slide']['state'] in ('idle', 'finished'):
+                        presenter = None
             if pending_slide and pending_slide['slide'].get('ready'):
                 events.put((None, pending_slide))
     finally:

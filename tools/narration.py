@@ -3,11 +3,20 @@
 import re
 from difflib import SequenceMatcher
 
+INVITATION = 'Что именно тебя интересует на этом слайде?'
+HEARING = 'Да, слышу. Задавай вопрос.'
+CLARIFY = 'Уточни, пожалуйста, вопрос по этому слайду.'
+
 INSTRUCTIONS = (
     'Ты Абу. Веди доклад на русском. Каждый раз, когда приходит текст реплики в commentary, '
     'сразу произнеси его вслух дословно без вступлений и дополнений. Не жди слов от слушателя. '
-    'Закончив реплику, жди следующую. Если слушатель заговорил, уступи ему слово, '
-    'кратко ответь на вопрос и подожди следующего текста. На просьбу переключить слайд или завершить доклад молчи, команду выполнит программа. Не управляй роботом.'
+    'Каждую реплику читай один раз. Не повторяй и не возобновляй текст сам. '
+    'Игнорируй эхо своего голоса, шум и обрывки слов. Уступай слово при понятном обращении. '
+    'Отвечай вслух на каждый его вопрос по текущему слайду, даже после перехода назад. '
+    'Отвечай самостоятельно, без делегирования. Если данных мало, попроси уточнить. '
+    '«У меня есть вопрос» и проверка слышимости останавливают доклад. Жди реплики ведущего. '
+    'В режиме вопросов доклад остановлен. Никогда не зачитывай справку по слайду. '
+    'После ответа жди вопроса или новой реплики. При командах навигации и завершения молчи. Не управляй роботом.'
 )
 
 
@@ -46,6 +55,19 @@ def slide_command(text):
     phrase = ' '.join(words(text))
     phrase = re.sub(r'^(?:(?:абу|ну|давай|пожалуйста|можешь|можно|ты) )+', '', phrase)
     phrase = re.sub(r'(?: (?:пожалуйста|абу))+$', '', phrase)
+    # A request for the floor is not the question itself.
+    phrase = re.sub(r'^(?:погоди|подожди|секунду|постой) (?:абу )?', '', phrase)
+    request = (
+        r'(?:(?:у меня |есть у меня |у нас )?(?:есть )?(?:(?:один|небольшой|такой) )?вопрос'
+        r'|(?:я )?(?:хочу |могу |хотел бы |хотела бы )?(?:тебе )?задать (?:тебе )?вопрос)'
+    )
+    hearing = r'(?:ты )?(?:меня (?:хорошо )?слышишь|слышишь (?:ли ты )?меня|меня (?:хорошо )?слышно)'
+    if re.fullmatch(rf'(?:{request} )?{hearing}(?: или нет)?', phrase):
+        return 'hearing'
+    if (phrase != 'вопрос' or len(words(text)) > 1) and re.fullmatch(
+        rf'{request}(?: по (?:этому )?слайду| к тебе)?', phrase
+    ):
+        return 'discuss'
     phrase, verb = re.subn(
         r'^(?:вернись|верни|вернуться|вернемся|возвращайся|покажи|показать|перейди|перейти|'
         r'переключи(?:сь)?|переключить|перелистни|открой|листни)(?: нас| мне)? ',
@@ -82,9 +104,18 @@ class Narration:
     def __init__(self):
         self.revision = None
         self.waiting = True
-        self.review = False
+        self.review = self.inviting = self.invite_due = False
+        self.context = ''
+        self.invitation = INVITATION
         self.number = None
         self.parts = []
+        self.pending_question = False
+        self.spoken = self.previous = ''
+        self.audible_seconds = 0.0
+        self.reconnected = False
+        self.repeating = False
+        self.answering = False
+        self.delegation = None
 
     def show(self, slide, send, now):
         if slide['revision'] == self.revision:
@@ -92,6 +123,7 @@ class Narration:
         if slide.get('return_slide') and not self.review and self.number and not self.answering:
             self.save_progress()
             self.audible_seconds = 0.0
+        self.review = bool(slide.get('return_slide'))
         self.revision = slide['revision']
         self.waiting = not slide['ready']
         if self.waiting:
@@ -99,8 +131,9 @@ class Narration:
             return
         content = slide['content']
         script = content.get('notes') or content.get('text') or content['title']
-        returning = self.review and self.number is not None and self.number == slide.get('slide')
-        self.review = bool(slide.get('return_slide'))
+        returning = self.number is not None and self.number == slide.get('slide')
+        self.repeating = self.inviting = False
+        self.invite_due = self.review and not self.pending_question
         self.answering = False
         self.spoken = ''
         self.audible_seconds = 0.0
@@ -108,7 +141,12 @@ class Narration:
         title = content['title'] or 'Схема'
         context = content.get('text', '')[:300]
         if self.review:
-            context += f' Режим вопросов. Молчи до вопроса, не пересказывай слайд. Заметки: {script[:550]}'
+            # Keep the notes out of the voice context until someone actually asks.
+            self.context = (
+                f'Справка по слайду {slide["slide"]} «{title}» для ответа своими словами: {script[:550]}'
+            )
+            context = 'Режим вопросов. Доклад на паузе. Жди вопроса, не пересказывай слайд.'
+            print(f'Обсуждение слайда {slide["slide"]}. Возврат к слайду {slide["return_slide"]}.', flush=True)
         send(
             {
                 'type': 'session.thinking.append',
@@ -116,6 +154,10 @@ class Narration:
                 'content': f'Текущий слайд «{title}». {context}',
             }
         )
+        if self.review and self.pending_question:
+            self.start_answer(now)
+            self.ground_answer(send)
+        self.pending_question = False
         if self.review:
             return
         self.number = slide.get('slide')
@@ -127,59 +169,161 @@ class Narration:
             self.read(send, now)
 
     def read(self, send, now):
-        self.retried = False
+        self.retried = self.repeating = False
         self.answering = False
         self.spoken = ''
         self.audible_seconds = 0.0
         self.last = now
+        print(f'Доклад: слайд {self.number}, осталось абзацев {len(self.parts)}', flush=True)
         send({'type': 'session.commentary.append', 'delegation_id': None, 'content': self.parts[0]})
 
-    def save_progress(self):
-        """Use word alignment only to find the resume point after a question."""
+    def transcribe(self, delta, now):
+        self.spoken += delta
+        if not delta.strip():
+            return
+        self.last = now
+        if self.review or self.answering or not self.parts or not self.audible_seconds:
+            return
+        # The model can start a second reading even with only one prompt.
+        target, said = words(self.parts[0]), words(self.spoken)
+        prefix = target[:4]
+        if prefix and said[: len(target)] == target and said[len(target) : len(target) + len(prefix)] == prefix:
+            self.repeating = True
+
+    def save_progress(self, *, after_answer=False):
+        """Trim the spoken prefix. An answer alone must never consume the pending paragraph."""
         if not self.audible_seconds or not self.parts:
             return
         target, said = words(self.parts[0]), words(self.spoken)
         blocks = SequenceMatcher(None, target, said, autojunk=False).get_matching_blocks()[:-1]
-        if target and len(said) >= 0.85 * len(target):
-            self.parts.pop(0)
-        elif blocks and blocks[0].a <= 1 and sum(b.size for b in blocks) >= 2:
+        matched = sum(b.size for b in blocks)
+        if after_answer:
+            # Live sometimes continues on its own after answering.
+            if not blocks or blocks[0].a or blocks[0].size < min(4, len(target)):
+                return
+            if len(target) < 4 and said[-len(target) :] != target:
+                return
+        if not after_answer and target and len(said) >= 0.85 * len(target):
+            end = len(target)
+        elif blocks and blocks[0].a <= 1 and matched >= min(2, len(target)):
             end = blocks[-1].a + blocks[-1].size
-            if end == len(target):
-                self.parts.pop(0)
-            else:
-                start = list(re.finditer(r'\w+', self.parts[0]))[end].start()
-                self.parts[0] = self.parts[0][start:]
+        elif not after_answer and said and self.audible_seconds >= 1.5:
+            end = min(len(said), len(target))
+        else:
+            return
+        if end == len(target):
+            self.previous = self.parts.pop(0)
+        else:
+            start = list(re.finditer(r'\w+', self.parts[0]))[end].start()
+            self.previous = self.parts[0][:start]
+            self.parts[0] = self.parts[0][start:]
 
-    def interrupt(self, now, text):
-        heard = words(text)
-        if self.waiting or not heard:
-            return
+    def checkpoint(self):
+        if not self.review and not self.waiting:
+            self.save_progress(after_answer=self.answering)
+        self.revision = None
+        self.waiting = True
+        self.pending_question = False
+        self.audible_seconds = 0.0
+
+    def interrupt(self, now, text, send=None):
+        """Return whether this input should delay the next paragraph."""
+        heard = [word for word in words(text) if not re.fullmatch(r'э+м*|м+|угу', word)]
+        if slide_command(text) is not None:
+            return True
+        if not heard:
+            return False
+        # A partial transcript is not a new question. Check the script too, since
+        # the microphone transcript can arrive before the corresponding output.
+        phrase = ' '.join(heard)
         if self.review:
+            # Partial navigation and speaker echo must not open the answer channel.
+            if len(heard) == 1 and '?' not in text:
+                return False
+            if '?' not in text and re.match(r'^(?:абу )?(?:верни|перей|продолж|покажи|переключ|слайд)', phrase):
+                return False
+            if len(heard) > 1 and any(
+                ' '.join(words(line)).startswith(phrase) for line in (INVITATION, HEARING, CLARIFY)
+            ):
+                return False
+        else:
+            reference = ' '.join(words(' '.join([self.previous, *self.parts, self.spoken])))
+            if f' {phrase}' in f' {reference}' and not (len(heard) == 1 and '?' in text):
+                return False
+            if len(heard) == 1 and '?' not in text:
+                return False
+            if '?' not in text and not re.search(
+                r'\b(абу|почему|зачем|кто|что|как|где|когда|како[йеяю]|какие|сколько|куда|откуда|'
+                r'объясни|расскажи|поясни|погоди|подожди|вопрос|уточни|можно|можешь)\b',
+                phrase,
+            ):
+                return False
+        if self.waiting:
+            self.pending_question = True
+        elif not self.answering:
+            if not self.review:
+                self.save_progress()
             self.start_answer(now)
-            return
-        if not self.answering:
-            # Partial transcripts include fillers and fragments of the speaker's own audio.
-            if len(heard) == 1 and '?' not in text and heard[0] not in ('почему', 'как', 'зачем', 'стоп', 'назад'):
-                return
-            if ' '.join(heard) in ' '.join(words(self.spoken)):
-                return
-            self.save_progress()
-        self.start_answer(now)
+            if self.review and send:
+                self.ground_answer(send)
+        return True
+
+    def ground_answer(self, send):
+        send({'type': 'session.thinking.append', 'delegation_id': self.delegation, 'content': self.context})
 
     def start_answer(self, now):
+        self.delegation = None
         self.waiting = False
-        self.retried = False
+        self.retried = self.repeating = False
+        self.inviting = self.invite_due = False
         self.answering = True
         self.spoken = ''
         self.audible_seconds = 0.0
         self.last = now
 
     def tick(self, now, playback, send, robot):
-        if self.waiting or now - max(self.last, playback) < 1.5:
+        if self.waiting:
+            return
+        quiet = now - max(self.last, playback)
+        if self.invite_due and quiet >= 0.65:
+            self.invite_due = False
+            self.inviting = True
+            self.last = now
+            send({'type': 'session.commentary.append', 'delegation_id': None, 'content': self.invitation})
+            self.invitation = INVITATION
+            return
+        if quiet < 1.5:
             return
         if self.review:
-            if self.audible_seconds:
+            # A brief hesitation is not an answer to the question.
+            if (
+                self.answering
+                and self.audible_seconds
+                and re.fullmatch(
+                    r'(?:сейчас|секунду|так|хм|эм|давай посмотрим|сейчас посмотрю|одну секунду)',
+                    ' '.join(words(self.spoken)),
+                )
+            ):
+                self.audible_seconds = 0.0
+            if self.audible_seconds or (self.inviting and quiet >= 5):
+                self.answering = self.inviting = False
+            elif self.answering and not self.retried and quiet >= 3:
+                self.retried = True
+                self.last = now
+                print('Ответ не прозвучал. Запрашиваю ответ по текущему слайду.', flush=True)
+                send(
+                    {
+                        'type': 'session.instructions.append',
+                        'delegation_id': self.delegation,
+                        'content': 'Сейчас кратко ответь вслух на последний вопрос по слайду своими словами. '
+                        'Если вопрос непонятен, попроси уточнить. Дождись следующего вопроса.',
+                    }
+                )
+            elif self.answering and self.retried and quiet >= 5:
                 self.answering = False
+                self.inviting = True
+                self.last = now
+                send({'type': 'session.commentary.append', 'delegation_id': self.delegation, 'content': CLARIFY})
             return
         if not self.parts and not self.answering:
             self.waiting = True
@@ -193,8 +337,14 @@ class Narration:
             and len(words(self.spoken)) < 3
             and words(self.spoken) != words(self.parts[0])
         )
+        if self.answering and not self.audible_seconds and self.retried and now - self.last >= 5:
+            # A spurious interruption must not stop the entire talk.
+            self.answering = False
+            if self.parts:
+                self.read(send, now)
+            return
         if not self.audible_seconds or short_reply:
-            if now - self.last < 8:
+            if now - self.last < (3 if self.answering else 8):
                 return
             if self.retried:
                 raise RuntimeError('no_narration')
@@ -210,8 +360,10 @@ class Narration:
                 }
             )
             return
-        if not self.answering:
-            self.parts.pop(0)
+        if self.answering:
+            self.save_progress(after_answer=True)
+        else:
+            self.previous = self.parts.pop(0)
         if self.parts:
             self.read(send, now)
         else:
