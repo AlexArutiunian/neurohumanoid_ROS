@@ -1,146 +1,208 @@
+import json
 import time
 from array import array
-import json
 from pathlib import Path
 
 import cv2
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import Image
+from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import String
 
 from soarm_interfaces.srv import GetSnapshot
+
 from ..utils.common import run
 
 
 class CameraNode(Node):
     def __init__(self):
         super().__init__('camera')
-        self.declare_parameter('device', '/dev/video0')
-        self.declare_parameter('fps', 30)
-        self.declare_parameter('width', 640)
-        self.declare_parameter('height', 480)
-        self.declare_parameter('backend', 'v4l2')
-        self.declare_parameter('serial', '')
-        self.declare_parameter('orientation_file', '')
-        self.declare_parameter('initial_flip', False)
-        self.orientation_file = self.get_parameter('orientation_file').value
-        self.flip = self.get_parameter('initial_flip').value
-        self.capture = None
-        self.pipeline = None
-        fps = self.get_parameter('fps').value
-        if fps <= 0 or min(self.get_parameter('width').value, self.get_parameter('height').value) <= 0:
-            raise ValueError('fps, width and height must be positive')
-        backend = self.get_parameter('backend').value
-        if backend == 'realsense':
-            import pyrealsense2 as rs
-            self.pipeline = rs.pipeline()
-            config = rs.config()
-            serial = self.get_parameter('serial').value
-            if serial:
-                config.enable_device(serial)
-            config.enable_stream(rs.stream.color, self.get_parameter('width').value,
-                                 self.get_parameter('height').value, rs.format.bgr8, fps)
-            self.pipeline.start(config)
-        elif backend == 'v4l2':
-            self.capture = cv2.VideoCapture(self.get_parameter('device').value, cv2.CAP_V4L2)
-        else:
+        for name, value in dict(
+            device='/dev/video0',
+            fps=30,
+            width=640,
+            height=480,
+            backend='v4l2',
+            serial='',
+            orientation_file='',
+            initial_flip=False,
+            reconnect_delay=2.0,
+            frame_timeout=1.0,
+        ).items():
+            self.declare_parameter(name, value)
+        self.p = lambda name: self.get_parameter(name).value
+        if (
+            min(
+                self.p('fps'),
+                self.p('width'),
+                self.p('height'),
+                self.p('reconnect_delay'),
+                self.p('frame_timeout'),
+            )
+            <= 0
+        ):
+            raise ValueError('Camera profile and timeouts must be positive')
+        if self.p('backend') not in ('v4l2', 'realsense'):
             raise ValueError('backend must be v4l2 or realsense')
-        if self.capture is not None:
-            for prop, name in [(cv2.CAP_PROP_FPS, 'fps'),
-                               (cv2.CAP_PROP_FRAME_WIDTH, 'width'),
-                               (cv2.CAP_PROP_FRAME_HEIGHT, 'height')]:
-                self.capture.set(prop, self.get_parameter(name).value)
-        self.publisher = self.create_publisher(Image, '/camera/wrist/image_raw', qos_profile_sensor_data)
-        self.sensor_publisher = self.create_publisher(Image, '/camera/wrist/image_sensor_raw', qos_profile_sensor_data)
-        self.orientation_status = self.create_publisher(String, '/camera/wrist/orientation', 10)
-        self.create_timer(.2, self.read_orientation)
-        self.errors = self.create_publisher(String, '/camera/error', 10)
+        self.orientation_file = self.p('orientation_file')
+        self.flip = self.p('initial_flip')
+        self.serial = self.p('serial')
+        self.capture = self.pipeline = self.intrinsics = None
         self.latest = None
         self.failed = False
+        self.last_frame = 0
+        self.next_connect = 0
+        self.publisher = self.create_publisher(Image, '/camera/wrist/image_raw', qos_profile_sensor_data)
+        self.sensor_publisher = self.create_publisher(
+            Image, '/camera/wrist/image_sensor_raw', qos_profile_sensor_data
+        )
+        self.camera_info = self.create_publisher(CameraInfo, '/camera/wrist/camera_info', qos_profile_sensor_data)
+        self.orientation_status = self.create_publisher(String, '/camera/wrist/orientation', 10)
+        self.errors = self.create_publisher(String, '/camera/error', 10)
         self.create_service(GetSnapshot, '~/get_snapshot', self.snapshot)
-        self.create_timer(1 / (fps * (2 if self.pipeline is not None else 1)), self.read_frame)
+        self.create_timer(0.2, self.read_orientation)
+        self.create_timer(1 / (self.p('fps') * 2), self.read_frame)
+
+    def disconnect(self):
+        self.latest = None
+        if self.pipeline is not None:
+            try:
+                self.pipeline.stop()
+            except RuntimeError:
+                pass
+        if self.capture is not None:
+            self.capture.release()
+        self.pipeline = self.capture = self.intrinsics = None
+
+    def unavailable(self, reason):
+        self.disconnect()
+        self.next_connect = time.monotonic() + self.p('reconnect_delay')
+        self.failed = True
+        self.errors.publish(String(data=reason))
+        self.get_logger().warning(reason + '; reconnect scheduled')
+
+    def connect(self):
+        if self.p('backend') == 'realsense':
+            import pyrealsense2 as rs
+
+            # Pin the first unique device so reconnect cannot select another camera.
+            if not self.serial:
+                devices = list(rs.context().query_devices())
+                if len(devices) != 1:
+                    raise RuntimeError('Specify serial, or connect exactly one RealSense')
+                self.serial = devices[0].get_info(rs.camera_info.serial_number)
+            self.pipeline = rs.pipeline()
+            config = rs.config()
+            config.enable_device(self.serial)
+            config.enable_stream(rs.stream.color, self.p('width'), self.p('height'), rs.format.bgr8, self.p('fps'))
+            profile = self.pipeline.start(config)
+            self.intrinsics = profile.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
+        else:
+            self.capture = cv2.VideoCapture(self.p('device'), cv2.CAP_V4L2)
+            if not self.capture.isOpened():
+                raise RuntimeError('V4L2 camera unavailable')
+            for prop, name in [
+                (cv2.CAP_PROP_FPS, 'fps'),
+                (cv2.CAP_PROP_FRAME_WIDTH, 'width'),
+                (cv2.CAP_PROP_FRAME_HEIGHT, 'height'),
+            ]:
+                self.capture.set(prop, self.p(name))
+        self.last_frame = time.monotonic()
+        self.get_logger().info('Camera connected')
 
     def read_orientation(self):
         if not self.orientation_file:
-            self.orientation_status.publish(String(data=json.dumps(dict(
-                fresh=True, mode='fixed', applied_rotation=180 if self.flip else 0))))
+            self.orientation_status.publish(
+                String(data=json.dumps(dict(fresh=True, mode='fixed', applied_rotation=180 if self.flip else 0)))
+            )
             return
         try:
             data = json.loads(Path(self.orientation_file).read_text())
-            fresh = (data.get('ok') is True and isinstance(data.get('flip_180'), bool)
-                     and 0 <= time.time() - data['stamp'] < .7)
+            fresh = (
+                data.get('ok') is True
+                and isinstance(data.get('flip_180'), bool)
+                and 0 <= time.time() - data['stamp'] < 0.7
+            )
             if fresh:
-                self.flip = bool(data['flip_180'])
+                self.flip = data['flip_180']
             data.update(fresh=fresh, applied_rotation=180 if self.flip else 0)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             data = dict(fresh=False, error=str(exc), applied_rotation=180 if self.flip else 0)
         self.orientation_status.publish(String(data=json.dumps(data)))
 
+    def image_message(self, frame, stamp, frame_id):
+        msg = Image()
+        msg.header.stamp, msg.header.frame_id = stamp, frame_id
+        msg.height, msg.width = frame.shape[:2]
+        msg.encoding, msg.step = 'bgr8', msg.width * 3
+        msg.data = array('B', frame.tobytes())
+        return msg
+
     def read_frame(self):
+        if self.pipeline is None and self.capture is None:
+            if time.monotonic() >= self.next_connect:
+                try:
+                    self.connect()
+                except Exception as exc:
+                    self.unavailable(str(exc))
+            return
         try:
             if self.pipeline is not None:
                 import numpy as np
+
                 frames = self.pipeline.poll_for_frames()
-                if not frames:
+                color = frames.get_color_frame() if frames else None
+                if not color:
+                    if time.monotonic() - self.last_frame > self.p('frame_timeout'):
+                        self.unavailable('No RealSense color frames')
                     return
-                color = frames.get_color_frame()
-                ok = bool(color)
-                frame = np.asanyarray(color.get_data()) if ok else None
+                frame = np.asanyarray(color.get_data())
             else:
                 ok, frame = self.capture.read()
-        except RuntimeError as exc:
-            self.get_logger().error(str(exc))
-            ok, frame = False, None
-        if not ok:
-            self.latest = None
-            if not self.failed:
-                self.errors.publish(String(data='wrist camera unavailable'))
-            self.failed = True
+                if not ok:
+                    raise RuntimeError('No V4L2 frames')
+        except Exception as exc:
+            self.unavailable(str(exc))
             return
+        self.last_frame = time.monotonic()
+        if self.failed:
+            self.get_logger().info('Camera stream recovered')
         self.failed = False
         stamp = self.get_clock().now().to_msg()
+        if self.intrinsics is not None:
+            intr = self.intrinsics
+            info = CameraInfo()
+            info.header.stamp, info.header.frame_id = stamp, 'wrist_camera_sensor_optical_frame'
+            info.width, info.height = intr.width, intr.height
+            info.distortion_model, info.d = 'plumb_bob', list(intr.coeffs)
+            info.k = [intr.fx, 0.0, intr.ppx, 0.0, intr.fy, intr.ppy, 0.0, 0.0, 1.0]
+            info.r = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+            info.p = [intr.fx, 0.0, intr.ppx, 0.0, 0.0, intr.fy, intr.ppy, 0.0, 0.0, 0.0, 1.0, 0.0]
+            self.camera_info.publish(info)
         if self.sensor_publisher.get_subscription_count():
-            sensor = Image()
-            sensor.header.stamp = stamp
-            sensor.header.frame_id = 'wrist_camera_sensor_optical_frame'
-            sensor.height, sensor.width = frame.shape[:2]
-            sensor.encoding = 'bgr8'
-            sensor.step = sensor.width * 3
-            sensor.data = array('B', frame.tobytes())
-            self.sensor_publisher.publish(sensor)
+            self.sensor_publisher.publish(self.image_message(frame, stamp, 'wrist_camera_sensor_optical_frame'))
         if self.flip:
             frame = cv2.rotate(frame, cv2.ROTATE_180)
-        self.latest = (time.monotonic(), stamp, frame)
-        msg = Image()
-        msg.header.stamp = stamp
-        msg.header.frame_id = 'wrist_camera_display_optical_frame'
-        msg.height, msg.width = frame.shape[:2]
-        msg.encoding = 'bgr8'
-        msg.step = msg.width * 3
-        msg.data = array('B', frame.tobytes())
-        self.publisher.publish(msg)
+        frame_id = (
+            'wrist_camera_display_rot180_optical_frame' if self.flip else 'wrist_camera_display_rot0_optical_frame'
+        )
+        self.latest = (time.monotonic(), stamp, frame, frame_id)
+        self.publisher.publish(self.image_message(frame, stamp, frame_id))
 
     def snapshot(self, request, response):
-        if self.latest is None or time.monotonic() - self.latest[0] > 1:
+        if self.latest is None or time.monotonic() - self.latest[0] > self.p('frame_timeout'):
             response.status = 'camera_unavailable'
             return response
-        _, stamp, frame = self.latest
+        _, stamp, frame, frame_id = self.latest
         ok, jpeg = cv2.imencode('.jpg', frame)
         if ok:
-            response.wrist.header.stamp = stamp
-            response.wrist.header.frame_id = 'wrist_camera_display_optical_frame'
-            response.wrist.format = 'jpeg'
-            response.wrist.data = array('B', jpeg.tobytes())
-        response.success = bool(ok)
-        response.status = 'ok' if ok else 'encode_error'
+            response.wrist.header.stamp, response.wrist.header.frame_id = stamp, frame_id
+            response.wrist.format, response.wrist.data = 'jpeg', array('B', jpeg.tobytes())
+        response.success, response.status = bool(ok), 'ok' if ok else 'encode_error'
         return response
 
     def destroy_node(self):
-        if self.capture is not None:
-            self.capture.release()
-        if self.pipeline is not None:
-            self.pipeline.stop()
+        self.disconnect()
         return super().destroy_node()
 
 

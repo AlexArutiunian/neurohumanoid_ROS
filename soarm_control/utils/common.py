@@ -2,6 +2,10 @@ from threading import Event
 
 import rclpy
 from rclpy.executors import MultiThreadedExecutor
+from rclpy.qos import QoSProfile, ReliabilityPolicy
+
+# Every servo sample expires on the next tick. Never wait for a dead reader to acknowledge it.
+TRACKING_QOS = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
 
 
 def wait_result(future, timeout):

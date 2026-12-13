@@ -1,4 +1,5 @@
 """SO101 rotations and a binary image flip with hysteresis; no hardware imports."""
+
 import math
 
 import numpy as np
@@ -39,13 +40,13 @@ def vertical_score(world_rotation, optical_axis, sensor_up):
     image_up = np.asarray(sensor_up, dtype=float)
     image_up = unit_vector(image_up - axis * np.dot(image_up, axis))
     vertical = float((world_rotation @ axis)[2])
-    projection = math.sqrt(max(0., 1 - vertical * vertical))
+    projection = math.sqrt(max(0.0, 1 - vertical * vertical))
     score = float((world_rotation @ image_up)[2]) / max(projection, 1e-8)
     return score, projection
 
 
 class BinaryFlip:
-    def __init__(self, initial=False, threshold=.25, dwell=.4, min_projection=.25):
+    def __init__(self, initial=False, threshold=0.25, dwell=0.4, min_projection=0.25):
         self.flip = bool(initial)
         self.candidate = self.flip
         self.since = None

@@ -7,3 +7,19 @@ __pycache__/
 # Machine-specific mounts, runtime state and model weights belong outside Git.
 .local/
 *.onnx
+local/
+.env
+.env.*
+!.env.example
+*.env
+.venv/
+.ruff_cache/
+*.pyc
+*.wav
+*.pcm
+*.raw
+calibration.json
+driver.yaml
+operating_limits.json
+tracker-status.json
+orientation.json

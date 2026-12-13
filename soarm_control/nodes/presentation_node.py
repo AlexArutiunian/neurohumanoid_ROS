@@ -2,11 +2,12 @@ import json
 from pathlib import Path
 
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, DurabilityPolicy
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
 from soarm_interfaces.srv import PresentationCommand
+
 from ..utils.common import run
 
 
@@ -18,7 +19,8 @@ class PresentationNode(Node):
         self.index = 0
         self.state = 'idle'
         self.status = self.create_publisher(
-            String, '~/status', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+            String, '~/status', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        )
         self.errors = self.create_publisher(String, '~/error', 10)
         self.create_service(PresentationCommand, '~/command', self.command)
         self.create_service(Trigger, '~/get_context', self.get_context)

@@ -1,0 +1,6 @@
+# Repeated calls with the same ticket poll progress and renew the heartbeat.
+string reservation_id
+int16[3] offsets_deg
+---
+string status
+string message

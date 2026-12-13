@@ -1,0 +1,7 @@
+# A physical enable requires a live foreground console. Heartbeats never re-enable.
+string session_id
+string command
+float64 sent_at
+---
+bool success
+string message

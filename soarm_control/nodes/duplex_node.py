@@ -1,35 +1,60 @@
+import base64
 import json
-import uuid
+import os
+import subprocess
+import sys
+import threading
 from concurrent.futures import Future
+from functools import partial
+from pathlib import Path
 
+import rclpy
 from rclpy.action import ActionClient
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
 from soarm_interfaces.action import ExecuteTool
 from soarm_interfaces.srv import GetSnapshot
+
 from ..utils.common import run
 
 
 class DuplexNode(Node):
-    # голосовой движок подключается отдельно
-    # здесь только интерфейс function calling через MainLogic
     def __init__(self):
         super().__init__('duplex')
         self.tools = ActionClient(self, ExecuteTool, '/main_logic/execute_tool')
-        self.context = self.create_client(Trigger, '/presentation/get_context')
+        self.presentation_context = self.create_client(Trigger, '/presentation/get_context')
         self.camera = self.create_client(GetSnapshot, '/camera/get_snapshot')
         self.errors = self.create_publisher(String, '/duplex/error', 10)
-        self.create_service(Trigger, '~/test_wave', self.test_wave)
 
     def get_context(self):
-        return self.context.call_async(Trigger.Request())
+        return self.presentation_context.call_async(Trigger.Request())
 
     def get_snapshot(self):
         return self.camera.call_async(GetSnapshot.Request())
 
-    def request_tool(self, call_id, name, arguments):
+    def inspect_scene(self, call_id, send):
+        def ready(future):
+            try:
+                reply = future.result()
+                image = reply.wrist
+                stamp = image.header.stamp
+                age = (self.get_clock().now().nanoseconds - stamp.nanosec) / 1e9 - stamp.sec
+                if reply.success and image.format == 'jpeg' and image.data and 0 <= age < 1:
+                    send(snapshot=call_id, jpeg=base64.b64encode(bytes(image.data)).decode('ascii'))
+                    return
+            except Exception as exc:
+                self.get_logger().warning(f'Snapshot failed: {type(exc).__name__}')
+            send(snapshot=call_id, jpeg=None)
+
+        if not self.camera.service_is_ready():
+            send(snapshot=call_id, jpeg=None)
+            return
+        self.get_snapshot().add_done_callback(ready)
+
+    def request_tool(self, call_id, name, arguments, feedback=None):
         pending = Future()
         if not self.tools.server_is_ready():
             pending.set_result({'status': 'main_logic_unavailable'})
@@ -47,8 +72,7 @@ class DuplexNode(Node):
         def on_result(future):
             try:
                 reply = future.result().result
-                pending.set_result({'status': reply.status, 'code': reply.code,
-                                    'message': reply.message})
+                pending.set_result({'status': reply.status, 'code': reply.code, 'message': reply.message})
             except Exception as exc:
                 failed(exc)
 
@@ -63,17 +87,110 @@ class DuplexNode(Node):
                 failed(exc)
 
         try:
-            self.tools.send_goal_async(goal).add_done_callback(on_goal)
+            self.tools.send_goal_async(goal, feedback_callback=feedback).add_done_callback(on_goal)
         except Exception as exc:
             failed(exc)
         return pending
 
-    def test_wave(self, request, response):
-        future = self.request_tool(str(uuid.uuid4()), 'wave_hand', {'intent': 'requested'})
-        future.add_done_callback(lambda f: self.get_logger().info(str(f.result())))
-        response.success = True
-        response.message = 'test submitted; see duplex log for result'
-        return response
+
+def audio_bridge(args=None):
+    """JSON lines to a local or SSH-connected Live client. ROS logs go to stderr."""
+    rclpy.init(args=args)
+    node = DuplexNode()
+    lock = threading.Lock()
+    stopping = threading.Event()
+
+    def spin_ros():
+        try:
+            rclpy.spin(node)
+        except ExternalShutdownException:
+            pass
+
+    def send(**event):
+        with lock:
+            if not stopping.is_set() and rclpy.ok():
+                print(json.dumps(event), flush=True)
+
+    def capture(mic):
+        while pcm := mic.read(2560):
+            send(audio=base64.b64encode(pcm).decode('ascii'))
+        send(error='microphone stopped')
+
+    prompts = os.getenv('ARM_PROMPTS')
+    mode = ''
+
+    def alert(name):
+        if not prompts:
+            return
+        path = Path(prompts) / (name + '.wav')
+        if path.is_file():
+            threading.Thread(
+                target=subprocess.run,
+                args=(['paplay', '--device=' + sink, str(path)],),
+                kwargs={'timeout': 6},
+                daemon=True,
+            ).start()
+
+    def arm_status(msg):
+        nonlocal mode
+        state = json.loads(msg.data)
+        current = state['mode']
+        if mode != current and current in ('cooling', 'resuming', 'fault') and not state.get('dry_run'):
+            alert(current)
+        mode = current
+
+    def completed(call_id, local, future):
+        reply = future.result()
+        status = reply['status']
+        node.get_logger().info(f'ArmHello {status}')
+        if local and status not in ('completed', 'simulated') and mode not in ('cooling', 'resuming', 'fault'):
+            alert(status if status in ('tracking_priority', 'driver_disabled') else 'failed')
+        send(call_id=call_id, result=reply)
+
+    audio = ['--raw', '--format=s16le', '--rate=16000', '--channels=1', '--latency-msec=60']
+    sink = os.getenv('PULSE_SINK', '@DEFAULT_SINK@')
+    node.create_subscription(String, '/loco/status', arm_status, 1)
+    spin = threading.Thread(target=spin_ros, daemon=True)
+    spin.start()
+    mic = speaker = None
+    try:
+        source = os.getenv('PULSE_SOURCE', '@DEFAULT_SOURCE@')
+        mic = subprocess.Popen(['parec', '--device=' + source, *audio], stdout=subprocess.PIPE)
+        speaker = subprocess.Popen(
+            ['pacat', '--playback', '--device=' + sink, *audio], stdin=subprocess.PIPE, bufsize=0
+        )
+        threading.Thread(target=capture, args=(mic.stdout,), daemon=True).start()
+        for line in sys.stdin:
+            event = json.loads(line)
+            if 'audio' in event:
+                speaker.stdin.write(base64.b64decode(event['audio'], validate=True))
+            elif 'snapshot' in event:
+                node.inspect_scene(event['snapshot'], send)
+            elif 'call_id' in event:
+                call_id = event['call_id']
+
+                def feedback(msg, cid=call_id):
+                    if msg.feedback.status == 'arm_reserved':
+                        send(reserved=cid)
+
+                future = node.request_tool(call_id, 'ArmHello', event['args'], feedback)
+                future.add_done_callback(partial(completed, call_id, event.get('local', False)))
+    except (KeyboardInterrupt, BrokenPipeError):
+        if rclpy.ok():
+            node.get_logger().warning('Audio stream closed')
+    finally:
+        stopping.set()
+        for proc in (mic, speaker):
+            if proc:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+        rclpy.try_shutdown()
+        spin.join(timeout=2)
+        node.destroy_node()
 
 
 def main(args=None):

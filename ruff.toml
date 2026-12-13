@@ -1,0 +1,12 @@
+target-version = "py310"
+line-length = 115
+
+[format]
+quote-style = "single"
+
+[lint]
+select = ["E4", "E7", "E9", "F", "B", "I"]
+
+[lint.per-file-ignores]
+# pytest.importorskip must run before importing ROS types.
+"soarm_control/test/test_tracking_ros.py" = ["E402"]
