@@ -78,3 +78,14 @@ def test_only_final_leg_gets_grace_after_slow_extrema():
     assert [p for _, p in reached] == [2411, 1729, 2070]
     assert [t for t, _ in reached[:2]] == pytest.approx([1.064, 2.884], abs=0.03)
     assert 4 < reached[-1][0] < 4.5
+
+
+def test_wave_returns_to_configured_neutral_from_offset_pose():
+    gesture = WristGesture([30, -30, 0], 2000, (20, 4075), 0.3, 0.4, 51, 0.0, fast=True, neutral=2048)
+    pos = 2000
+    assert gesture.targets == [2341, 1659, 2048]
+    for i in range(1, 226):
+        pos = gesture.step(pos, 0.02, i * 0.02)
+        if not gesture.targets:
+            break
+    assert not gesture.targets and pos == 2048 and gesture.origin == 2048

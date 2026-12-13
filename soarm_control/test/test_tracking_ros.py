@@ -565,7 +565,7 @@ def test_arm_hello_arbitration_and_full_stroke(driver):
         rolls.append(driver.positions['wrist_roll'] - start['wrist_roll'])
         if not driver.gesture.targets:
             break
-    assert (max(rolls), min(rolls), rolls[-1]) == (341, -341, 0)
+    assert (max(rolls), min(rolls), rolls[-1]) == (341, -341, 2048 - start['wrist_roll'])
     assert rolls.index(341) < rolls.index(-341)
     assert driver.wrist_motion(motion, WristMotion.Response()).status == 'simulated'
     assert driver.reserve(ticket, ReserveArm.Response()).success
@@ -680,7 +680,7 @@ def test_interrupted_wave_needs_explicit_return(driver):
     assert driver.wrist_motion(req, WristMotion.Response()).status == 'running'
     for _ in range(40):
         tick(driver)
-    assert console('hold') and driver.return_origin == start[ROLL]
+    assert console('hold') and driver.return_origin == 2048
     stopped = dict(driver.positions)
     assert not console('track')
     driver.positions['shoulder_pan'] += 12
@@ -691,14 +691,14 @@ def test_interrupted_wave_needs_explicit_return(driver):
     tick(driver)
     driver.operator_seen -= 1
     tick(driver)
-    assert not driver.enabled and driver.return_origin == start[ROLL]
+    assert not driver.enabled and driver.return_origin == 2048
     assert console('return')
     for _ in range(100):
         tick(driver)
         assert not driver.tracking and not driver.fault
         if not driver.enabled:
             break
-    assert driver.positions == start and not driver.enabled and driver.return_origin is None
+    assert driver.positions == {**start, ROLL: 2048} and not driver.enabled and driver.return_origin is None
     assert not console('return')
 
 

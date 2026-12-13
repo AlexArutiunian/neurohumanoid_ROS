@@ -629,6 +629,7 @@ class MotorDriverNode(Node):
             try:
                 if self.bus:
                     self.positions = self.bus.read()
+                zero = self.mount.get('encoder_zero', 2048)
                 self.gesture = WristGesture(
                     request.offsets_deg,
                     self.positions[ROLL],
@@ -638,6 +639,7 @@ class MotorDriverNode(Node):
                     self.motion.following,
                     now,
                     fast=self.p('fast_arm_hello'),
+                    neutral=zero[ROLL] if isinstance(zero, dict) else zero,
                 )
                 self.return_origin, self.return_pose = self.gesture.origin, None
                 self.set_fast_profile(self.gesture.fast)

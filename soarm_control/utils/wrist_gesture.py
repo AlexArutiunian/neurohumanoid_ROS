@@ -10,11 +10,26 @@ AMPLITUDE = round(30 * 4096 / 360)
 
 
 class WristGesture:
-    def __init__(self, offsets, start, bounds, speed, acceleration, following, now, *, return_to=None, fast=False):
-        self.origin = start if return_to is None else return_to
+    def __init__(
+        self,
+        offsets,
+        start,
+        bounds,
+        speed,
+        acceleration,
+        following,
+        now,
+        *,
+        return_to=None,
+        fast=False,
+        neutral=None,
+    ):
+        self.origin = (start if neutral is None else neutral) if return_to is None else return_to
         if return_to is None and list(offsets) == [30, -30, 0]:
-            self.targets = [start + AMPLITUDE, start - AMPLITUDE, start]
-        elif return_to is not None and not offsets and abs(return_to - start) <= AMPLITUDE + 10:
+            if abs(self.origin - start) > AMPLITUDE:
+                raise ValueError('wrist too far from neutral for ArmHello')
+            self.targets = [start + AMPLITUDE, start - AMPLITUDE, self.origin]
+        elif return_to is not None and not offsets and abs(return_to - start) <= 2 * AMPLITUDE + 10:
             self.targets = [return_to]
         else:
             raise ValueError('unsupported wrist motion')
