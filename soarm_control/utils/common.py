@@ -14,7 +14,7 @@ def wait_result(future, timeout):
 
 def result(action, status, message='', code=-1):
     reply = action.Result()
-    reply.success = status in ('accepted', 'simulated')
+    reply.success = status in ('completed', 'simulated', 'ok')
     reply.status = status
     reply.code = code
     reply.message = message

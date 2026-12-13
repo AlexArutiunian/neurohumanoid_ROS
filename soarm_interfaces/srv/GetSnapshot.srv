@@ -1,0 +1,4 @@
+---
+bool success
+string status
+sensor_msgs/CompressedImage wrist

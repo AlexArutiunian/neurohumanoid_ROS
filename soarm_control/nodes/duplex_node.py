@@ -7,18 +7,27 @@ from rclpy.node import Node
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
-from g1_interfaces.action import ExecuteTool
+from soarm_interfaces.action import ExecuteTool
+from soarm_interfaces.srv import GetSnapshot
 from ..utils.common import run
 
 
 class DuplexNode(Node):
-    # голосовой движок остаётся в SupSun13/g1-g1_keks_live
+    # голосовой движок подключается отдельно
     # здесь только интерфейс function calling через MainLogic
     def __init__(self):
         super().__init__('duplex')
         self.tools = ActionClient(self, ExecuteTool, '/main_logic/execute_tool')
+        self.context = self.create_client(Trigger, '/presentation/get_context')
+        self.camera = self.create_client(GetSnapshot, '/camera/get_snapshot')
         self.errors = self.create_publisher(String, '/duplex/error', 10)
         self.create_service(Trigger, '~/test_wave', self.test_wave)
+
+    def get_context(self):
+        return self.context.call_async(Trigger.Request())
+
+    def get_snapshot(self):
+        return self.camera.call_async(GetSnapshot.Request())
 
     def request_tool(self, call_id, name, arguments):
         pending = Future()

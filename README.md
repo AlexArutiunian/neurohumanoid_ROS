@@ -1,1 +1,1 @@
-![Архитектура ROS 2](docs/architecture_diagram.svg)
+![Архитектура SO-ARM-101](docs/architecture_soarm.svg)

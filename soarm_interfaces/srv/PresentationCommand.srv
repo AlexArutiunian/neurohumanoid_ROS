@@ -1,0 +1,5 @@
+# start, next, previous, pause, resume, stop
+string command
+---
+bool success
+string message

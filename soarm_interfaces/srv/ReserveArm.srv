@@ -1,0 +1,7 @@
+# success=true only after tracking commands stop and reservation is held
+# acquire=false releases after confirmed completion
+string reservation_id
+bool acquire
+---
+bool success
+string message

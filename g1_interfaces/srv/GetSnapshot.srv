@@ -1,7 +1,0 @@
-# front, down or both
-string view
----
-bool success
-string status
-sensor_msgs/CompressedImage front
-sensor_msgs/CompressedImage down

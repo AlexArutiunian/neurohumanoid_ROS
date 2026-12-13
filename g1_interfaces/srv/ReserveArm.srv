@@ -1,9 +1,0 @@
-# acquire=true: reserve motion control after tracker safely yields
-# success=true: locomotion stopped, arm_sdk released, reservation held
-# acquire=false: release reservation after confirmed motion completion
-# target tracking remains active; repeated acquire with the same id is idempotent
-string reservation_id
-bool acquire
----
-bool success
-string message

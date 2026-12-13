@@ -6,8 +6,8 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.node import Node
 from std_srvs.srv import Trigger
 
-from g1_interfaces.action import ExecuteTool, ExecuteMotion
-from g1_interfaces.srv import ReserveArm
+from soarm_interfaces.action import ExecuteTool, ExecuteMotion
+from soarm_interfaces.srv import ReserveArm, PresentationCommand
 from ..utils.common import finish, result, run, wait_result
 
 
@@ -15,8 +15,6 @@ class MainLogicNode(Node):
     def __init__(self):
         super().__init__('main_logic')
         group = ReentrantCallbackGroup()
-        self.declare_parameter('dry_run', True)
-        self.dry_run = self.get_parameter('dry_run').value
         self.lock = Lock()
         self.pending_reservation = ''
         self.seen_calls = set()
@@ -25,6 +23,8 @@ class MainLogicNode(Node):
             ReserveArm, '/loco/reserve_arm', callback_group=group)
         self.arm = ActionClient(
             self, ExecuteMotion, '/arm_control/execute_motion', callback_group=group)
+        self.presentation = self.create_client(
+            PresentationCommand, '/presentation/command', callback_group=group)
         self.server = ActionServer(
             self, ExecuteTool, '/main_logic/execute_tool', self.execute,
             goal_callback=self.accept_goal,
@@ -39,12 +39,21 @@ class MainLogicNode(Node):
             args = json.loads(goal.arguments_json)
         except (ValueError, TypeError):
             return GoalResponse.REJECT
-        if (goal.tool_name != 'wave_hand' or not goal.call_id
-                or args not in ({'intent': 'greeting'}, {'intent': 'requested'})):
+        if not goal.call_id:
+            return GoalResponse.REJECT
+        if goal.tool_name == 'wave_hand':
+            if args not in ({'intent': 'greeting'}, {'intent': 'requested'}):
+                return GoalResponse.REJECT
+        elif goal.tool_name in ('presentation_start', 'presentation_next',
+                               'presentation_previous', 'presentation_pause',
+                               'presentation_resume', 'presentation_stop'):
+            if args != {}:
+                return GoalResponse.REJECT
+        else:
             return GoalResponse.REJECT
         if not self.lock.acquire(blocking=False):
             return GoalResponse.REJECT
-        if goal.call_id in self.seen_calls or self.pending_reservation:
+        if goal.call_id in self.seen_calls or (goal.tool_name == 'wave_hand' and self.pending_reservation):
             self.lock.release()
             return GoalResponse.REJECT
         self.seen_calls.add(goal.call_id)
@@ -65,10 +74,14 @@ class MainLogicNode(Node):
     def execute(self, goal):
         call = goal.request
         try:
-            # приветствие не захватывает реальные моторы, пока нет сигнала конца жеста
-            if not self.dry_run and json.loads(call.arguments_json)['intent'] == 'greeting':
-                return finish(goal, result(ExecuteTool, 'skipped_greeting',
-                                           'automatic wave disabled on hardware'))
+            if call.tool_name.startswith('presentation_'):
+                if not self.presentation.service_is_ready():
+                    return finish(goal, result(ExecuteTool, 'unavailable', 'presentation unavailable'))
+                request = PresentationCommand.Request()
+                request.command = call.tool_name.removeprefix('presentation_')
+                reply = wait_result(self.presentation.call_async(request), 4.0)
+                status = 'ok' if reply.success else 'rejected'
+                return finish(goal, result(ExecuteTool, status, reply.message))
             if not self.arm.server_is_ready() or not self.tracker.service_is_ready():
                 return finish(goal, result(ExecuteTool, 'unavailable',
                                            'arm or tracker unavailable'))
@@ -86,7 +99,7 @@ class MainLogicNode(Node):
             goal.publish_feedback(feedback)
 
             motion = ExecuteMotion.Goal()
-            motion.motion_name = 'wave_under_head'
+            motion.motion_name = 'wave_hand'
             motion.reservation_id = call.call_id
             handle = wait_result(self.arm.send_goal_async(motion), 4.0)
             if not handle.accepted:
@@ -97,7 +110,7 @@ class MainLogicNode(Node):
 
             reply = wait_result(handle.get_result_async(), 15.0).result
             message = reply.message
-            if reply.status in ('simulated', 'rejected', 'controller_unavailable'):
+            if reply.status in ('completed', 'simulated', 'rejected', 'controller_unavailable', 'tracking_priority'):
                 if not self.release_arm():
                     message += '; reservation release not confirmed'
             else:

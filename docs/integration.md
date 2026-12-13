@@ -1,141 +1,56 @@
-# Интеграция ROS 2 Humble
+# SO-ARM-101: интеграция ROS 2 Humble
 
-Duplex -> MainLogic -> ArmControl. Результат возвращается обратно по Action.
+Отдельная ветка для настольного манипулятора. G1, ходьба, RealSense, рукопожатие и Unitree SDK здесь не используются. Пакеты soarm_control и soarm_interfaces. MainLogic координирует команды, данные передаются напрямую.
 
-## Duplex
+## Ноды
 
-Содержательная часть: https://github.com/SupSun13/g1-g1_keks_live
+- CameraNode: одна USB-камера на запястье. /camera/wrist/image_raw (sensor_msgs/Image, bgr8, sensor QoS). /camera/get_snapshot (GetSnapshot) возвращает JPEG напрямую в Duplex. /camera/error сообщает ошибки. Указать правильный camera_device, проверить профиль.
+- CV: внешний модуль, подписка на изображение. Публикует /cv/face_center (geometry_msgs/PointStamped): x и y нормализованы в [0,1] относительно кадра, z=0, header исходного кадра. При потере лица не выдавать старую цель как новую. Трекер проверяет свежесть и качество цели. Модель и CV пока не реализованы.
+- LocoTracker: название сохранено по роли, теперь это трекинг лица движением запястья, без ног и корпуса. Заглушка получает координаты, но не двигает руку.
+- ArmControl: Action /arm_control/execute_motion, motion_name=wave_hand. Приветственный жест одной рукой, траектория пока не реализована. Заглушка не подключает моторы.
+- Duplex: ROS-адаптер голосового движка. GPT Live, микрофон, динамик и обработка перебиваний остаются во внешней реализации.
+- PresentationNode: состояние презентации, сценарий, переходы по слайдам. Реализована работа с JSON, не графический показ и не генерация речи.
 
-Сергей сохраняет существующие аудиопотоки, эхоподавление, GPT Live и обработку диалога.
-Вместо запуска ros_wave.sh обработчик wave_hand вызывает DuplexNode.request_tool(call_id, 'wave_hand', args).
-Метод возвращает Future: проверять done() и result() в существующем цикле dispatch, не блокировать аудио.
-Для ROS executor нужен отдельный поток или процесс; Python-окружение голоса и Humble нужно проверить на совместимость.
-Если нужен отдельный процесс, использовать тот же Action через адаптер.
-В Duplex нет arm_sdk, LocoSDK, прямых вызовов /api/arm/request и запуска движений.
-end_dialog остаётся локальной функцией. Для inspect_scene использовать /camera/get_snapshot напрямую (см. ниже). В репозитории Сергея этот переход ещё не сделан.
+## Управление движением
 
-## CameraNode и CV
+Duplex вызывает /main_logic/execute_tool (ExecuteTool, tool_name=wave_hand, arguments_json={"intent":"greeting"} или {"intent":"requested"}).
+MainLogic запрашивает /loco/reserve_arm (ReserveArm). Реальный трекер сам решает, может ли остановить физическое движение и уступить управление; при отказе жест пропускается. При успехе резерв должен удерживаться до подтверждённого завершения жеста. Пока действует резерв, CV и обработка координат продолжаются, управляющие команды трекера запрещены. ArmControl повторно проверяет резерв с тем же ID. После simulated или completed MainLogic освобождает резерв. Неопределённый результат удерживает резерв до ручного подтверждения.
 
-Только `g1_control/nodes/camera_node.py` открывает физические камеры. Остальные получают данные по ROS 2 напрямую, не через MainLogic. Никакого realsense2_camera.
+В текущих заглушках никто не посылает команды моторам. При подключении реальной руки заменить обе заглушки согласованно, проверять пределы суставов, безопасную рабочую область, свежесть цели, остановку и исключительный доступ к последовательному порту. Лучше один владелец порта/контроллер моторов, которому трекер и жесты передают цели. Не подключать реальный контроллер к заглушке резервирования.
 
-- Передняя USB-вебкамера: OpenCV/V4L2, MJPEG, физический USB-порт из [репозитория Сергея](https://github.com/SupSun13/g1-g1_keks_live/blob/main/scene_camera.py).
-- Нижняя RealSense D435i: pyrealsense2, захват RGB и глубины, rs.align в цветовую камеру из [cv-sorter](https://github.com/neurobiomorphic-technologies-Lab-MIPT/neurohumanoid_sensors/blob/cv-sorter/robot_camera_streamer.py).
-- У каждой камеры свой поток захвата и буфер последнего кадра. Обработка у подписчиков независима. Видеотопики: BEST_EFFORT, KEEP_LAST, depth=1. При ошибке старый кадр не выдаётся как свежий.
+## Презентация
 
-| Интерфейс | Тип | Получатели |
-|---|---|---|
-| /camera/front/image_raw | sensor_msgs/Image, bgr8 | CV, LocoTracker |
-| /camera/down/image_raw | sensor_msgs/Image, bgr8 | CV |
-| /camera/down/depth/image_raw | sensor_msgs/Image, 16UC1 (мм) | CV |
-| /camera/down/camera_info | sensor_msgs/CameraInfo | CV |
-| /camera/get_snapshot | g1_interfaces/srv/GetSnapshot | Duplex |
-| /camera/error | std_msgs/String | диагностика; подписка MainLogic в плане |
+Формат: JSON с массивом slides. Каждый слайд содержит title, необязательные text, notes, image (относительный путь к изображению). Пример presentations/example.json. Указать путь к файлу через deck:=. Файл загружается по start, а не по произвольному пути от модели.
 
-RGB и выровненная глубина RealSense имеют одинаковый timestamp и frame_id. Для получения координат относительно корпуса CV дополнительно нужны проверенные внешние параметры камер (TF); их пока не задаём. Нестандартные модели дисторсии RealSense сохраняются в camera_info как есть, их поддержку нужно проверить у потребителей.
+Duplex отправляет через /main_logic/execute_tool с arguments_json={}:
+presentation_start, presentation_next, presentation_previous, presentation_pause, presentation_resume, presentation_stop.
+MainLogic вызывает /presentation/command (PresentationCommand). /presentation/get_context (std_srvs/Trigger) доступен Duplex напрямую: message содержит JSON с state, slide, total, content. /presentation/status (std_msgs/String, transient local) отдаёт тот же контекст для внешнего экрана. /presentation/error (std_msgs/String) сообщает ошибки.
 
-Максим заменяет cv2.VideoCapture подпиской на /camera/front/image_raw (QoS sensor data). CV подписывается на нужную камеру и публикует результаты распознавания; LocoTracker и ArmControl могут читать координаты напрямую. Сами интерфейсы координат пока не утверждены.
+Голосовой агент получает контекст после каждого успешного переключения, говорит по notes/text и вызывает next после окончания реплики. При вопросе агента пауза/продолжение организуются в голосовом движке. PresentationNode не управляет аудио, не считает озвучку завершённой и не открывает окно. Экранный адаптер подписывается на status и отображает title/text или image; он пока не реализован. Прямой импорт PPTX/PDF не реализован.
 
-Сергей заменяет открытие FFmpeg в inspect_scene вызовом /camera/get_snapshot. Запрос view: front, down или both; результат содержит success, status и два поля CompressedImage. Если кадр доступен, в data лежит JPEG, иначе поле пустое. status: ok, partial, camera_unavailable, invalid_view. Снимки обеих камер не аппаратно синхронизированы. Существующую склейку и base64 для GPT Live можно оставить в его проекте.
+## Запуск
 
-Запуск камеры отдельно, после сборки и source:
-
-    ros2 run g1_control camera_node
-
-Нужно установить OpenCV, NumPy и совместимый с Python ROS 2 Humble pyrealsense2. На G1 проверить USB-порт, серийный номер и режимы. Параметры front_device, down_serial, front_width, front_height, down_width, down_height, depth_width, depth_height, fps, front_enabled, down_enabled доступны через --ros-args -p. По умолчанию 640x480, 30 FPS; это стартовые параметры, не результат испытаний. Для мелких надписей можно подобрать более высокое постоянное RGB-разрешение. Не переключать профиль камеры ради отдельного запроса.
-
-Проверка:
-
-    ros2 topic hz /camera/front/image_raw
-    ros2 service call /camera/get_snapshot g1_interfaces/srv/GetSnapshot "{view: both}"
-
-В тестовом bringup камеры не запускаются автоматически. Перед запуском CameraNode остановить старые прямые захваты CV, трекера, FFmpeg и TCP-стример: ROS 2 сам по себе не запрещает стороннему процессу открыть USB. Реальная интеграция этих проектов ещё не выполнена.
-
-## ArmControl
-
-Штатный жест из ros_wave.py Сергея: /api/arm/request, API 7106, data=25 (wave_under_head).
-Ответ /api/arm/response сопоставляется по ID запроса. accepted значит принят контроллером, а не физически завершён.
-Повторная отправка при таймауте запрещена. Отмена пока не поддерживается.
-
-## Приоритет и передача управления
-
-MainLogic не отключает трекинг и не определяет безопасность по углам суставов.
-LocoTracker продолжает отслеживать цель, даже когда временно уступает управление движением.
-
-При запросе wave_hand MainLogic вызывает /loco/reserve_arm (g1_interfaces/srv/ReserveArm).
-Максим реализует этот сервис в [своём трекере](https://github.com/Nepike/mipt-unitree-tracking):
-
-- acquire=true: трекер сам оценивает возможность безопасной передачи управления. Активный трекинг цели сам по себе не причина для отказа.
-- Если робот устойчив, поворот ногами завершён и arm_sdk можно безопасно освободить, трекер плавно уступает управление. Проверки и допустимые пороги определяются в контроллере Максима и проверяются на G1.
-- success=true возвращается только после фактического освобождения arm_sdk, прекращения управляющих команд и резервирования движения под reservation_id. Повторный acquire с тем же ID подтверждает существующий резерв, а не инициирует новую передачу.
-- Если уступить сейчас нельзя, вернуть success=false; продолжить трекинг без изменений. Не ждать неопределённое время. MainLogic ждёт ответ не более 4 секунд. Не оставлять отложенную передачу после отказа.
-- После acquire=true и success=true MainLogic вызывает ArmControl. Пока резерв действует, трекер продолжает обработку координат, но не отправляет команды движения.
-- acquire=false с тем же ID освобождает резерв после подтверждённого завершения жеста. Трекер возобновляет управление по актуальной цели, если это безопасно.
-
-Проверка, передача и резервирование должны быть согласованы с циклом управления трекера, чтобы исключить повторный захват arm_sdk в момент жеста. Нельзя считать weight=0 достаточным, если робот продолжает поворот ногами.
-
-Штатный жест Сергея подтверждает принятие команды, а не её завершение. Поэтому в текущем реальном режиме автоматическое приветственное махание пропускается; явный запрос может получить резерв через безопасную уступку. При accepted или неопределённом результате резерв не освобождается автоматически: оператор проверяет состояние и вызывает /main_logic/confirm_motion_finished. После добавления достоверного сигнала завершения можно согласовать автоматическое возвратное переключение и приветственные жесты.
-
-MockTrackerNode только имитирует ответ трекера о возможности уступить управление. Не использовать его на физическом роботе.
-
-## Выбор нод при запуске
-
-Общий launch запускает только выбранные ноды. Все параметры необязательны, значения true/false.
-
-| Параметр | По умолчанию | Что запускает |
-|---|---|---|
-| main_logic | true | MainLogic |
-| arm | true | ArmControl в dry_run |
-| duplex | true | ROS 2-адаптер Duplex |
-| mock_tracker | true | тестовый трекер |
-| camera | false | реальные камеры |
-| tracker | false | внешний LocoTracker |
-| cv | false | внешний CV |
-| listen | false | внешний Listen |
-| speak | false | внешний Speak |
-
-Например, запустить только MainLogic и камеру:
-
-    ros2 launch g1_control bringup.launch.py camera:=true arm:=false duplex:=false mock_tracker:=false
-
-Для каждой ноды можно задать пакет и executable параметрами <имя>_package и <имя>_executable. Для tracker, cv, listen, speak их нужно указать при включении: реализации пока отсутствуют в этой репе. Пакеты должны быть установлены в доступном ROS 2 workspace и его setup.bash подключен перед запуском. Например, для будущего пакета CV (имена условные):
-
-    ros2 launch g1_control bringup.launch.py cv:=true cv_package:=my_cv cv_executable:=cv_node
-
-Для настоящего трекера обязательно mock_tracker:=false. Одновременно запускать их нельзя. Если включена нода без заданного пакета или executable, launch сообщает об ошибке до запуска процессов. Остальные ноды можно запускать отдельно, в том числе из других окружений, не включая их в общий launch.
-
-MainLogic и ArmControl в этом launch остаются в dry_run. CameraNode открывает физические камеры, а внешние пакеты могут управлять реальным оборудованием в зависимости от своей реализации. Этот launch не является проверкой безопасности реального робота.
-
-Список параметров:
-
-    ros2 launch g1_control bringup.launch.py --show-args
-
-## Проверка без робота
-
-В корне репозитория:
+В чистом ROS 2 workspace (не использовать старый install от G1):
 
     source /opt/ros/humble/setup.bash
-    colcon build
+    colcon build --packages-select soarm_interfaces soarm_control
     source install/setup.bash
-    ros2 launch g1_control bringup.launch.py
+    ros2 launch soarm_control bringup.launch.py deck:="$(realpath presentations/example.json)"
 
-В другом терминале после source:
+По умолчанию запускаются MainLogic, Duplex-адаптер, LocoTracker и ArmControl (обе заглушки), PresentationNode. Камера и внешний CV опциональны:
 
-    ros2 service call /duplex/test_wave std_srvs/srv/Trigger "{}"
-    ros2 service call /loco/mock_tracking std_srvs/srv/SetBool "{data: true}"
-    ros2 service call /duplex/test_wave std_srvs/srv/Trigger "{}"
+    ros2 launch soarm_control bringup.launch.py camera:=true camera_device:=/dev/video0 deck:="$(realpath presentations/example.json)"
 
-Первый запрос должен вернуть simulated в логе Duplex. Дождаться результата перед включением mock_tracking.
-Второй запрос должен вернуть tracking_priority: mock-трекер имитирует занятость движения.
-Для возврата mock-трекера в состояние, допускающее уступку:
+Параметры main_logic, camera, arm, tracker, duplex, presentation, cv принимают true/false. Для внешнего CV указать cv_package и cv_executable. Для остальных можно аналогично переопределять пакет и executable. Не запускать одновременно заглушку и реальный контроллер с теми же интерфейсами. Проверить список параметров через --show-args.
 
-    ros2 service call /loco/mock_tracking std_srvs/srv/SetBool "{data: false}"
+Проверка презентации напрямую:
 
-Реальный режим ArmControl требует установленного unitree_api, настроенного DDS и настоящего
-сервиса резервирования трекера. Не запускать его вместе со старым скриптом махания или mock_tracker.
-Параметр dry_run должен быть согласован у MainLogic и ArmControl.
-ROS 2 не является границей авторизации: резервирование защищает согласованные ноды,
-но не сторонние DDS-публикаторы. Перед работой на роботе проверить все источники команд.
+    ros2 service call /presentation/command soarm_interfaces/srv/PresentationCommand "{command: start}"
+    ros2 service call /presentation/get_context std_srvs/srv/Trigger "{}"
+    ros2 service call /presentation/command soarm_interfaces/srv/PresentationCommand "{command: next}"
 
-## Структура пакета
+Проверка пути через MainLogic:
 
-В `g1_control/nodes/` файлы с суффиксом `_node.py` содержат ROS 2-ноды, а не полные проекты участников. `camera_node.py` - захват камер; `duplex_node.py` - адаптер голосового проекта Сергея; `main_logic_node.py` - координатор; `arm_control_node.py` - контроллер жестов; `mock_tracker_node.py` - тестовая имитация. `g1_control/utils/` содержит вспомогательные модули `common.py` и `priority.py`. Имена ROS 2-топиков, сервисов, actions и нод сохраняются.
+    ros2 action send_goal /main_logic/execute_tool soarm_interfaces/action/ExecuteTool "{call_id: pres-1, tool_name: presentation_start, arguments_json: '{}'}"
+
+Это каркас для дальнейшей реализации. Физические движения, распознавание лиц, GPT Live и экран в этой ветке не реализованы и не испытаны.
