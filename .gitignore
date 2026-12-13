@@ -4,3 +4,6 @@ log/
 __pycache__/
 .pytest_cache/
 *.egg-info/
+# Machine-specific mounts, runtime state and model weights belong outside Git.
+.local/
+*.onnx

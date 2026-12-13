@@ -1,0 +1,8 @@
+{
+  "optical_axis_in_gripper": [1, 0, 0],
+  "sensor_up_in_gripper": [0, 0, 1],
+  "encoder_zero": 2048,
+  "encoder_resolution": 4096,
+  "initial_flip": false,
+  "note": "Example axes only. Measure these directions for your camera mount. Base Z must point upwards. Encoder zero assumes stored motor homing offsets matching the new-calib URDF."
+}

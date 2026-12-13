@@ -20,6 +20,7 @@ setup(
         'main_logic_node = soarm_control.nodes.main_logic_node:main',
         'arm_control_node = soarm_control.nodes.arm_control_node:main',
         'camera_node = soarm_control.nodes.camera_node:main',
+        'face_detector_node = soarm_control.nodes.face_detector_node:main',
         'duplex_node = soarm_control.nodes.duplex_node:main',
         'loco_tracker_node = soarm_control.nodes.loco_tracker_node:main',
         'presentation_node = soarm_control.nodes.presentation_node:main',

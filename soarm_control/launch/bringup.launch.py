@@ -2,6 +2,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 NODES = [
@@ -31,7 +32,12 @@ def build_nodes(context):
         if name == 'presentation':
             parameters = [{'deck': value('deck')}]
         elif name == 'camera':
-            parameters = [{'device': value('camera_device')}]
+            parameters = [{'device': value('camera_device'),
+                           'backend': value('camera_backend'),
+                           'serial': ParameterValue(value('camera_serial'), value_type=str),
+                           'orientation_file': value('orientation_file')}]
+        elif name == 'cv' and package == 'soarm_control' and executable == 'face_detector_node':
+            parameters = [{'model': value('face_model')}]
         nodes.append(Node(package=package, executable=executable,
                           output='screen', parameters=parameters))
     return nodes
@@ -41,6 +47,10 @@ def generate_launch_description():
     arguments = [
         DeclareLaunchArgument('deck', default_value=''),
         DeclareLaunchArgument('camera_device', default_value='/dev/video0'),
+        DeclareLaunchArgument('camera_backend', default_value='v4l2', choices=['v4l2', 'realsense']),
+        DeclareLaunchArgument('camera_serial', default_value=''),
+        DeclareLaunchArgument('orientation_file', default_value=''),
+        DeclareLaunchArgument('face_model', default_value=''),
     ]
     for name, enabled, package, executable in NODES:
         arguments.extend([

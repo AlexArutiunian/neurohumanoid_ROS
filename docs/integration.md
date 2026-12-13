@@ -4,8 +4,8 @@
 
 ## Ноды
 
-- CameraNode: одна USB-камера на запястье. /camera/wrist/image_raw (sensor_msgs/Image, bgr8, sensor QoS). /camera/get_snapshot (GetSnapshot) возвращает JPEG напрямую в Duplex. /camera/error сообщает ошибки. Указать правильный camera_device, проверить профиль.
-- CV: внешний модуль, подписка на изображение. Публикует /cv/face_center (geometry_msgs/PointStamped): x и y нормализованы в [0,1] относительно кадра, z=0, header исходного кадра. При потере лица не выдавать старую цель как новую. Трекер проверяет свежесть и качество цели. Модель и CV пока не реализованы.
+- CameraNode: одна камера на запястье, V4L2 или опциональный RealSense RGB backend. /camera/wrist/image_raw (sensor_msgs/Image, bgr8, sensor QoS). /camera/get_snapshot (GetSnapshot) возвращает JPEG напрямую в Duplex. /camera/error сообщает ошибки. Указать правильный camera_device, проверить профиль.
+- CV: внешний модуль, подписка на изображение. Публикует /cv/face_center (geometry_msgs/PointStamped): x и y нормализованы в [0,1] относительно кадра, z=0, header исходного кадра. При потере лица не выдавать старую цель как новую. Реальный трекер должен проверять свежесть и качество цели; текущая заглушка этого не делает. Доступен опциональный YuNet CV: см. wrist-camera.md.
 - LocoTracker: название сохранено по роли, теперь это трекинг лица движением запястья, без ног и корпуса. Заглушка получает координаты, но не двигает руку.
 - ArmControl: Action /arm_control/execute_motion, motion_name=wave_hand. Приветственный жест одной рукой, траектория пока не реализована. Заглушка не подключает моторы.
 - Duplex: ROS-адаптер голосового движка. GPT Live, микрофон, динамик и обработка перебиваний остаются во внешней реализации.
@@ -53,4 +53,9 @@ MainLogic вызывает /presentation/command (PresentationCommand). /present
 
     ros2 action send_goal /main_logic/execute_tool soarm_interfaces/action/ExecuteTool "{call_id: pres-1, tool_name: presentation_start, arguments_json: '{}'}"
 
-Это каркас для дальнейшей реализации. Физические движения, распознавание лиц, GPT Live и экран в этой ветке не реализованы и не испытаны.
+Это каркас для дальнейшей реализации. Физические движения, распознавание личности, GPT Live и экран в этой ветке не реализованы. Детекция лица и RGB-камера описаны ниже.
+
+Дополнение: RGB-захват RealSense, бинарный поворот по положениям руки и детекция лиц YuNet
+описаны в [wrist-camera.md](wrist-camera.md). CV публикует центр в системе повёрнутого
+изображения; перед физическим управлением требуется обратное преобразование координат.
+Моторные команды и голосовой движок по-прежнему не подключены.
