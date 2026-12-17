@@ -40,7 +40,7 @@ def fake_bus(monkeypatch):
         n: dict(id=i + 1, range_min=100, range_max=4000, homing_offset=0)
         for i, n in enumerate(JOINTS + ['gripper'])
     }
-    return lambda **kw: ServoBus('mock', calibration, 0.05, 11.0, 13.0, **kw), calls, registers
+    return lambda speed=0.05, **kw: ServoBus('mock', calibration, speed, 11.0, 13.0, **kw), calls, registers
 
 
 def test_connect_and_disabled_command_never_write(fake_bus):
@@ -220,4 +220,79 @@ def test_cooling_keeps_all_other_guards(fake_bus):
     with pytest.raises(RuntimeError, match='unsafe telemetry'):
         bus.read(monitor_temperature=True)
     assert not calls
+    bus.close()
+
+
+def test_fast_tracking_native_speed_only_for_selected_axes(fake_bus):
+    import math
+
+    create, calls, regs = fake_bus
+    regs[46] = round(24 * 4096 / 360)
+    fast = ['shoulder_pan', 'elbow_flex', 'wrist_flex']
+    bus = create(speed=math.radians(12), motor_speed_rad=math.radians(20), fast_joints=fast)
+    assert not calls
+    bus.enable_hold(bus.positions)
+    limits = {mid: value for mid, addr, value in calls if addr == 46}
+    for i, joint in enumerate(JOINTS + ['gripper'], 1):
+        assert limits[i] == round((24 if joint in fast else 20) * 4096 / 360)
+    bus.close()
+    with pytest.raises(ValueError):
+        create(fast_joints=['wrist_roll'])
+
+    calls.clear()
+    regs[46] = 0
+    bus = create(speed=math.radians(12), motor_speed_rad=math.radians(20), fast_joints=fast)
+    with pytest.raises(RuntimeError, match='readback'):
+        bus.enable_hold(bus.positions)
+    assert all(addr != 40 for _, addr, _ in calls)
+    bus.close()
+
+
+@pytest.mark.parametrize('case', ['spike', 'confirmed', 'mixed', 'firmware', 'warm', 'status', 'timeout', 'stale'])
+def test_temperature_spike_checks_fresh_bus_replies(fake_bus, case):
+    create, writes, regs = fake_bus
+    regs[63] = 51 if case == 'warm' else 32
+    logs = []
+    bus = create(temperature_log=logs.append)
+    raw = 70 if case == 'firmware' else 63
+    pair = 62 if case == 'confirmed' else 33
+    direct = 62 if case in ('confirmed', 'mixed') else 32
+    reads = []
+    read = bus.read_register
+
+    def reply(name, addr, size):
+        if name == 'shoulder_pan':
+            reads.append(addr)
+            if addr == 62:
+                return 120 | ((raw if reads.count(62) == 1 else pair) << 8)
+            if addr == 63:
+                if case == 'timeout':
+                    raise RuntimeError('timeout')
+                return direct
+            if addr == 65 and case == 'status' and reads.count(65) == 2:
+                return 4
+        return read(name, addr, size)
+
+    bus.read_register = reply
+    bus.last_health -= 1 if case == 'stale' else 0.25
+    if case in ('timeout', 'status'):
+        with pytest.raises(RuntimeError, match='timeout|unsafe telemetry'):
+            bus.read(monitor_temperature=True)
+    else:
+        bus.read(monitor_temperature=True)
+        health = bus.health['shoulder_pan']
+        assert health['temperature_raw'] == raw
+        assert health['temperature'] == (33 if case == 'spike' else raw)
+        if case == 'spike':
+            assert len(logs) == 1 and 'isolated=True' in logs[0]
+            assert reads.count(63) == 1 and reads.count(62) == 2
+            # Cached telemetry never counts as another confirmation.
+            bus.read(monitor_temperature=True)
+            assert reads.count(62) == 2
+            reads.clear()
+            bus.last_health -= 0.25
+            bus.read(monitor_temperature=True)
+            assert bus.health['shoulder_pan']['temperature'] == raw
+            assert 63 not in reads
+    assert not writes
     bus.close()

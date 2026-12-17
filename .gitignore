@@ -25,3 +25,6 @@ tracker-status.json
 orientation.json
 mount.json
 bringup.json
+
+# Local face references
+gallery.npz

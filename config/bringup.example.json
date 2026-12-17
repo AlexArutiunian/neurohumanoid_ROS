@@ -3,6 +3,7 @@
   "driver_params": "@LOCAL@/simulation.yaml",
   "camera": "true",
   "camera_backend": "realsense",
+  "hand_model": "@LOCAL@/models/palm_detection_mediapipe_2023feb.onnx",
   "camera_flip": "true",
   "orientation_file": "@LOCAL@/orientation.json",
   "cv": "true",

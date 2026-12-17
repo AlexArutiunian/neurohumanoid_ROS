@@ -16,6 +16,7 @@ from std_msgs.msg import String
 from soarm_interfaces.msg import FaceTarget
 
 from ..utils.common import run
+from ..utils.face_identity import FaceGallery
 
 
 class FaceDetectorNode(Node):
@@ -37,6 +38,15 @@ class FaceDetectorNode(Node):
             raise ValueError('Invalid detector thresholds or rate')
         self.interval = 1 / fps
         self.detector = cv2.FaceDetectorYN.create(str(model), '', (640, 480), threshold, 0.3, 5000)
+        gallery = self.declare_parameter('face_gallery', '').value
+        self.gallery = None
+        if gallery:
+            try:
+                self.gallery = FaceGallery(gallery)
+                cv2.setNumThreads(2)
+                self.get_logger().info(f'Local face labels enabled ({len(self.gallery.names)} references)')
+            except (ImportError, OSError, ValueError, KeyError, cv2.error) as exc:
+                self.get_logger().warning(f'Face labels disabled: {exc}')
         self.preview = self.create_publisher(Image, '/cv/face_preview', qos_profile_sensor_data)
         self.center = self.create_publisher(PointStamped, '/cv/face_center', qos_profile_sensor_data)
         self.status = self.create_publisher(String, '/cv/face_status', 10)
@@ -98,6 +108,14 @@ class FaceDetectorNode(Node):
             target_msg.confidence = float(target[14])
             target_msg.valid = 0 <= sx < msg.width and 0 <= sy < msg.height
         self.target_publisher.publish(target_msg)
+        # Score the original display image before drawing markers or other faces.
+        identities = {}
+        if self.gallery and faces:
+            try:
+                for face in sorted(faces, key=lambda row: row[2] * row[3], reverse=True)[:3]:
+                    identities[id(face)] = self.gallery.identify(frame, face)
+            except (ValueError, cv2.error) as exc:
+                self.get_logger().warning(f'Face recognition failed: {exc}', throttle_duration_sec=10)
         details = []
         center = ((msg.width - 1) // 2, (msg.height - 1) // 2)
         cv2.drawMarker(frame, center, (255, 255, 255), cv2.MARKER_CROSS, 18, 1)
@@ -108,9 +126,16 @@ class FaceDetectorNode(Node):
             cv2.rectangle(frame, (x, y), (x + w, y + h), color, 2)
             cx, cy = float(face[0] + face[2] / 2), float(face[1] + face[3] / 2)
             cv2.circle(frame, (round(cx), round(cy)), 5, color, -1)
-            cv2.putText(
-                frame, f'FACE {float(face[14]):.2f}', (x, max(20, y - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2
-            )
+            if not self.gallery:
+                cv2.putText(
+                    frame,
+                    f'FACE {float(face[14]):.2f}',
+                    (x, max(20, y - 8)),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.55,
+                    color,
+                    2,
+                )
             details.append(
                 dict(
                     bbox=[x, y, w, h],
@@ -119,6 +144,8 @@ class FaceDetectorNode(Node):
                     center=[cx / msg.width, cy / msg.height],
                 )
             )
+            if self.gallery:
+                details[-1]['identity'] = identities.get(id(face))
             if selected and target_msg.valid:
                 point = PointStamped()
                 point.header = msg.header
@@ -135,11 +162,15 @@ class FaceDetectorNode(Node):
         annotated.step = msg.width * 3
         annotated.data = array('B', frame.tobytes())
         self.preview.publish(annotated)
-        self.status.publish(
-            String(
-                data=json.dumps(dict(faces=details, orientation={**self.orientation, 'fresh': orientation_fresh}))
-            )
+        status = dict(
+            faces=details,
+            orientation={**self.orientation, 'fresh': orientation_fresh},
+            width=msg.width,
+            height=msg.height,
+            frame_id=msg.header.frame_id,
+            stamp=msg.header.stamp.sec + msg.header.stamp.nanosec / 1e9,
         )
+        self.status.publish(String(data=json.dumps(status)))
 
 
 def main(args=None):

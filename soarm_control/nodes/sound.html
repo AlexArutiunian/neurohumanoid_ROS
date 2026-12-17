@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Абу · Направление звука</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f7f4;color:#17221e;font:16px system-ui,sans-serif}
+main{width:min(92vw,780px);margin:auto;padding:5vh 0 3vh}header,footer,.readings{display:flex;align-items:center;justify-content:space-between}
+header{padding-bottom:18px;border-bottom:1px solid #ccd4ce;font-size:14px}header b{letter-spacing:.08em}
+#live{color:#58645c}#live:before{content:'';display:inline-block;width:9px;height:9px;background:#a5ada6;border-radius:50%;margin-right:8px}
+#live.on:before{background:#00895e}h1{text-align:center;font-size:clamp(30px,6vw,54px);letter-spacing:-.04em;margin:4vh 0 0}
+svg{display:block;width:100%;max-height:47vh;margin:1vh auto 3vh}text{font-size:18px;fill:#48564f}
+#arrow{transform-origin:320px 274px;transition:transform .16s ease-out,opacity .12s}
+.readings{border-block:1px solid #ccd4ce;padding:18px 0;color:#526058;font-size:clamp(12px,2.4vw,16px)}
+output{display:block;font:500 clamp(17px,4vw,27px) ui-monospace,monospace;color:#17221e;margin-top:5px}
+footer{padding-top:18px;color:#526058;gap:12px;font-size:14px}button{border:1px solid #b1bdb5;background:none;padding:9px 14px;border-radius:18px;color:inherit;white-space:nowrap;cursor:pointer}
+</style>
+<main>
+<header><b>АБУ / НАПРАВЛЕНИЕ ЗВУКА</b><span id="live">Подключение</span></header>
+<h1 id="direction">Жду сигнал</h1>
+<svg viewBox="0 0 640 316" aria-label="Направление относительно экрана">
+<g fill="none" stroke="#c3cec6"><path d="M92 274a228 228 0 0 1 456 0" stroke-width="2"/>
+<path d="M168 274a152 152 0 0 1 304 0M244 274a76 76 0 0 1 152 0M66 274H574M320 45V274M159 113L320 274 481 113"/>
+<path d="M102 274a218 218 0 0 1 436 0" stroke-width="12" stroke-dasharray="1.5 9.91" stroke="#85958a"/></g>
+<g text-anchor="middle"><text x="320" y="26">Центр</text><text x="92" y="306">Слева</text><text x="548" y="306">Справа</text></g>
+<g id="arrow" opacity="0" fill="#007c55"><path d="M316 274V107H305L320 60 335 107H324V274Z"/></g>
+<circle cx="320" cy="274" r="13" fill="#17221e"/><circle cx="320" cy="274" r="5" fill="#f6f7f4"/>
+</svg>
+<div class="readings">
+<div>Уровень<output id="db">—</output></div><div>Задержка<output id="lag">—</output></div>
+<div>Сходство каналов<output id="quality">—</output></div></div>
+<footer><div>Стороны указаны, если смотреть на экран ноутбука. <span id="call"></span></div>
+<button onclick="document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()">Во весь экран</button></footer>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const names={quiet:'Тихо',mono:'Проверьте стерео',uncertain:'Направление неясно',offline:'Нет сигнала',left:'Слева',right:'Справа',center:'По центру'};
+async function update(){
+ let s;
+ try{s=await (await fetch('/state',{signal:AbortSignal.timeout(900)})).json()}catch{s={state:'offline'}}
+ const active=s.state!=='offline';
+ $('live').className=active?'on':'';
+ $('live').textContent=active?'48 кГц · стерео':'Нет связи';
+ const called=s.call_angle!=null;
+ $('direction').textContent=called?(s.command==='away'?'Отвернись · ':'Зов · ')+names[Math.abs(s.call_angle)<8?'center':s.call_angle>0?'right':'left']:names[s.state];
+ $('call').textContent='call_angle' in s?'«Абу, я здесь» или «Абу, отвернись».':'Тест направления.';
+ $('arrow').style.opacity=called||s.lag!=null?1:0;
+ if(called)$('arrow').style.transform='rotate('+s.call_angle+'deg)';
+ else if(s.lag!=null){
+   const ratio=Math.max(-1,Math.min(1,s.lag/s.span));
+   $('arrow').style.transform='rotate('+Math.asin(ratio)+'rad)';
+ }
+ $('db').textContent=active?Math.round(s.db)+' dBFS':'—';
+ $('lag').textContent=s.lag==null?'—':Math.round(s.lag*1000/48)+' мкс';
+ $('quality').textContent=s.quality>0?s.quality.toFixed(2):'—';
+ setTimeout(update,100)
+}
+update();
+</script>
+</html>

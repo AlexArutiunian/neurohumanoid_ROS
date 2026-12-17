@@ -180,6 +180,35 @@ def test_camera_recovers_after_disconnect_without_stale_snapshot(context):
             camera.destroy_node()
 
 
+def test_hd_preview_preserves_tracking_rays_and_orientation(context):
+    from types import SimpleNamespace
+
+    import cv2
+
+    camera = CameraNode()
+    try:
+        camera.tracking_width, camera.flip = 640, True
+        camera.intrinsics = SimpleNamespace(
+            width=1920, height=1080, fx=1350.0, fy=1350.0, ppx=959.5, ppy=539.5, coeffs=[0.0] * 5
+        )
+        full = np.zeros((1080, 1920, 3), np.uint8)
+        full[:300, :300] = 255
+        camera.preview = MagicMock()
+        camera.camera_info = MagicMock()
+        camera.publish_frame(full, camera.get_clock().now().to_msg())
+        info = camera.camera_info.publish.call_args.args[0]
+        msg = camera.preview.publish.call_args.args[0]
+        hd = cv2.imdecode(np.frombuffer(msg.data, np.uint8), cv2.IMREAD_COLOR)
+        _, stamp, small, frame_id = camera.latest
+        assert hd.shape == full.shape and small.shape == (360, 640, 3)
+        assert hd[-10, -10, 0] > 245 and small[-10, -10, 0] == 255
+        assert stamp == msg.header.stamp == info.header.stamp and frame_id == msg.header.frame_id
+        assert (info.width, info.height) == (640, 360)
+        assert list(info.k) == [450.0, 0.0, 319.5, 0.0, 450.0, 179.5, 0.0, 0.0, 1.0]
+    finally:
+        camera.destroy_node()
+
+
 def test_realsense_reconnect_pins_original_device(context, monkeypatch):
     from types import SimpleNamespace
 
@@ -270,6 +299,20 @@ def test_face_target_coordinates_are_sensor_pixels(context, tmp_path, angle, exp
         assert (target.sensor_x, target.sensor_y) == expected
         assert msg.header.frame_id == f'wrist_camera_display_rot{angle}_optical_frame'
         assert target.header.frame_id == 'wrist_camera_sensor_optical_frame'
+        # Labels on the smaller face must never redirect the arm.
+        detector.last = 0
+        detector.status = MagicMock()
+        detector.gallery = MagicMock()
+        detector.gallery.identify.side_effect = [None, 'Guest']
+        other = row.copy()
+        other[:4] = [20, 40, 32, 32]
+        backend.detect.return_value = (None, np.array([other, row]))
+        detector.on_frame(msg)
+        labeled = json.loads(detector.status.publish.call_args.args[0].data)['faces']
+        assert [(d['selected'], d['identity']) for d in labeled] == [(False, 'Guest'), (True, None)]
+        labeled_target = detector.target_publisher.publish.call_args.args[0]
+        assert labeled_target == target
+        detector.gallery = None
         detector.last = 0
         backend.detect.return_value = (None, None)
         detector.on_frame(msg)
@@ -972,3 +1015,322 @@ def test_status_snapshot_preserves_previous_data_on_serialization_error(tmp_path
         write_telemetry(path, {'invalid': float('nan')})
     assert json.loads(path.read_text()) == {'mode': 'holding'}
     assert list(tmp_path.iterdir()) == [path]
+
+
+def voice_event(angle, start_age=1.6, age=0, command='here'):
+    from std_msgs.msg import String
+
+    now = time.monotonic()
+    return String(
+        data=json.dumps(dict(stamp=now - age, started=now - start_age, angle_deg=angle, command=command))
+    )
+
+
+def listening(driver):
+    driver.positions.update(
+        shoulder_pan=2048, shoulder_lift=1527, elbow_flex=2265, wrist_flex=1584, wrist_roll=2048
+    )
+    enable(driver)
+    driver.generation -= 3_000_000_000
+    exchange(driver)
+    missed = face(driver)
+    missed.valid = False
+    driver.peer.on_target(missed)
+
+
+@pytest.mark.parametrize('angle', [-60, 60])
+def test_voice_call_is_one_bounded_pan_with_face_priority(driver, angle):
+    listening(driver)
+    before = dict(driver.positions)
+    peer = driver.peer
+    peer.on_call(voice_event(angle))
+    tick(driver)
+    assert driver.mode == 'searching' and not driver.fault
+    assert (driver.positions['shoulder_pan'] - before['shoulder_pan']) * angle < 0
+    assert all(v == driver.positions[j] for j, v in before.items() if j != 'shoulder_pan')
+    assert abs(peer.search.targets[0] - before['shoulder_pan']) <= driver.p('search_span_deg') * 4096 / 360 + 1e-6
+    assert not driver.plan.can_yield
+    peer.on_target(face(driver))
+    tick(driver)
+    assert driver.mode == 'holding' and not peer.call_active
+    peer.on_target(face(driver))
+    peer.on_target(face(driver))
+    tick(driver)
+    assert driver.mode in ('tracking', 'centered') and not driver.fault
+
+
+@pytest.mark.parametrize(
+    'reason',
+    ['stale', 'disabled', 'pre_enable', 'face', 'dropout', 'blocked', 'cooling', 'busy', 'duplicate', 'nan'],
+)
+def test_voice_call_suppressed(driver, reason):
+    listening(driver)
+    peer = driver.peer
+    event = voice_event(40)
+    if reason == 'pre_enable':
+        event = voice_event(40, start_age=4)
+    elif reason == 'stale':
+        event = voice_event(40, age=0.5)
+    elif reason == 'nan':
+        event = voice_event(float('nan'))
+    elif reason in ('disabled', 'cooling', 'busy'):
+        peer.state.mode = reason
+    elif reason == 'face':
+        peer.on_target(face(driver))
+    elif reason == 'blocked':
+        peer.blocked_directions['shoulder_pan'] = -1
+    elif reason == 'duplicate':
+        peer.last_call = time.monotonic()
+    elif reason == 'dropout':
+        peer.last_frame_time = 0
+    peer.on_call(event)
+    assert not peer.call_active and peer.search.started is None
+
+
+@pytest.mark.parametrize('reason', ['timeout', 'dropout', 'new_generation', 'disabled'])
+def test_sound_search_cancels(driver, reason):
+    listening(driver)
+    peer = driver.peer
+    peer.on_call(voice_event(45))
+    tick(driver)
+    assert peer.call_active
+    if reason == 'timeout':
+        peer.search.started -= 40
+    elif reason == 'dropout':
+        peer.last_frame_time = 0
+    elif reason == 'new_generation':
+        driver.clear_target()
+    else:
+        driver.tracking = False
+    exchange(driver)
+    assert not peer.call_active and not any(driver.reply.velocity)
+
+
+@pytest.mark.parametrize(
+    'driver',
+    [
+        dict(
+            tracking_joints=['shoulder_pan', 'elbow_flex', 'wrist_flex'],
+            max_excursion_deg=20.0,
+            speed_deg_s=12.0,
+            acceleration_deg_s2=24.0,
+            sound_elbow_ticks=2282,
+        )
+    ],
+    indirect=True,
+)
+@pytest.mark.parametrize('angle', [0, 16, 45])
+def test_voice_elbow_pose_with_or_without_pan(driver, angle):
+    driver.positions.update(
+        shoulder_pan=2048, shoulder_lift=1509, elbow_flex=2396, wrist_flex=1628, wrist_roll=2043
+    )
+    enable(driver)
+    driver.generation -= 3_000_000_000
+    exchange(driver)
+    peer = driver.peer
+    peer.sound_elbow = 2282
+    missed = face(driver)
+    missed.valid = False
+    peer.on_target(missed)
+    peer.on_call(voice_event(angle))
+    tick(driver)
+    assert driver.mode == 'sound_search'
+    assert driver.positions['elbow_flex'] < 2396
+    assert (driver.positions['shoulder_pan'] < 2048) == bool(angle)
+    assert driver.positions['wrist_flex'] == 1628
+    for _ in range(120):
+        peer.on_info(peer.info)
+        missed = face(driver)
+        missed.valid = False
+        peer.on_target(missed)
+        tick(driver)
+        assert not driver.fault
+        assert driver.positions['elbow_flex'] >= 2282
+        if not peer.call_active:
+            break
+    assert driver.mode == 'holding' and abs(driver.positions['elbow_flex'] - 2282) <= 8
+
+
+@pytest.mark.parametrize('angle', [-90, 0, 31, 38])
+@pytest.mark.parametrize('start,sign', [(2795, -1), (1560, 1)])
+@pytest.mark.parametrize(
+    'driver',
+    [
+        dict(
+            speed_deg_s=12.0,
+            acceleration_deg_s2=24.0,
+            search_timeout=10.0,
+            tracking_joints=['shoulder_pan', 'elbow_flex', 'wrist_flex'],
+        )
+    ],
+    indirect=True,
+)
+def test_away_ignores_face_changes_and_holds_after_quarter_turn(driver, start, sign, angle):
+    # Simulated operating bounds for all three tracking joints.
+    assert driver.dry_run and not driver.bus
+    driver.motion.excursion = None
+    driver.bounds['shoulder_pan'] = (713, 3407)
+    driver.positions.update(
+        shoulder_pan=start, shoulder_lift=1494, elbow_flex=2220, wrist_flex=1585, wrist_roll=2043
+    )
+    enable(driver)
+    driver.generation -= 3_000_000_000
+    exchange(driver)
+    peer = driver.peer
+    peer.sound_elbow = 2214
+    before = dict(driver.positions)
+    for _ in range(3):
+        frame = face(driver)
+        frame.valid = bool(angle)
+        peer.on_target(frame)
+    peer.on_call(voice_event(angle, command='away'))
+    assert peer.search.targets == [start + sign * 1024]
+    for i in range(198):
+        peer.on_info(peer.info)
+        other = face(driver)
+        other.sensor_x = 90.0 if i % 2 else 440.0
+        other.valid = i % 20 < 12
+        peer.on_target(other)
+        tick(driver)
+        assert not driver.plan.can_yield and not driver.fault
+        assert all(driver.positions[j] == v for j, v in before.items() if j != 'shoulder_pan')
+        if driver.mode == 'averted':
+            break
+        assert driver.mode == 'searching'
+    assert driver.mode == 'averted' and not peer.call_active
+    assert peer.loss_event['stop'] == 'turn_complete'
+    assert 89.2 <= peer.loss_event['moved_deg'] * sign <= 90
+    held = dict(driver.positions)
+    peer.last_call -= 5
+    peer.on_call(voice_event(angle, command='away'))
+    for _ in range(4):
+        peer.on_target(face(driver))
+        tick(driver)
+    assert driver.mode == 'averted' and driver.positions == held
+    if sign < 0:
+        assert driver.set_tracking(SetBool.Request(data=True), SetBool.Response()).success
+        tick(driver)
+    else:
+        peer.on_call(voice_event(40))
+    assert not peer.averted
+    for _ in range(3):
+        peer.on_target(face(driver))
+    tick(driver)
+    assert driver.mode == 'tracking' and not driver.fault
+
+
+@pytest.mark.parametrize('stop', ['timeout', 'camera_timeout', 'invalid_frame', 'blocked'])
+def test_away_stops_on_fault_or_timeout(driver, stop):
+    listening(driver)
+    peer = driver.peer
+    peer.on_call(voice_event(-45, command='away'))
+    tick(driver)
+    assert driver.mode == 'searching'
+    assert abs(peer.search.targets[0] - 2048) <= driver.p('max_excursion_deg') * 4096 / 360 + 1e-6
+    if stop == 'timeout':
+        peer.search.started -= 40
+    elif stop == 'invalid_frame':
+        invalid = face(driver)
+        invalid.header.frame_id = ''
+        peer.on_target(invalid)
+    elif stop == 'blocked':
+        driver.blocked_directions['shoulder_pan'] = float(np.sign(peer.loss_event['turn_deg']))
+    else:
+        peer.last_frame_time = 0
+    tick(driver)
+    assert driver.mode == 'averted' and not peer.call_active
+    assert peer.loss_event['stop'] == stop
+    assert not any(driver.plan.velocity)
+
+
+@pytest.mark.parametrize('bad', ['wrong_direction', 'wrist', 'pan_only', 'averted'])
+@pytest.mark.parametrize(
+    'driver',
+    [dict(tracking_joints=['shoulder_pan', 'elbow_flex', 'wrist_flex'], sound_elbow_ticks=2282)],
+    indirect=True,
+)
+def test_driver_rejects_bad_voice_motion(driver, bad):
+    listening(driver)
+    driver.peer.sound_elbow = 2282
+    driver.peer.on_call(voice_event(45))
+    exchange(driver)
+    cmd = driver.reply
+    assert cmd.mode == 'sound_search'
+    driver.reply = None
+    if bad == 'wrong_direction':
+        cmd.velocity[1] *= -1
+    elif bad == 'wrist':
+        cmd.velocity[2] = 0.01
+    else:
+        cmd.mode = 'searching' if bad == 'pan_only' else 'averted'
+    driver.on_command(cmd)
+    assert driver.reply is None
+
+
+@pytest.mark.parametrize(
+    'driver,peak',
+    [
+        (
+            dict(
+                speed_deg_s=12.0,
+                motor_speed_deg_s=20.0,
+                acceleration_deg_s2=24.0,
+                max_excursion_deg=20.0,
+                fast_tracking=boost,
+            ),
+            24 if boost else 12,
+        )
+        for boost in (False, True)
+    ],
+    indirect=['driver'],
+)
+def test_tracking_speed_profile(driver, peak):
+    from types import SimpleNamespace
+
+    enable(driver)
+    assert np.degrees(driver.tracking_state().speed) == pytest.approx(peak)
+    assert np.degrees(driver.motion.acceleration) == pytest.approx(24)
+    driver.plan = SimpleNamespace(
+        mode='tracking', velocity=[np.radians(peak), 0.0], stable_targets=3, reset_velocity=False, limited=[]
+    )
+    for _ in range(20):
+        driver.tracking_step(time.monotonic(), 0.05)
+    assert np.degrees(driver.motion.velocity[0]) == pytest.approx(peak)
+    driver.plan.mode = 'predicting'
+    driver.tracking_step(time.monotonic(), 0.05)
+    assert abs(np.degrees(driver.motion.velocity[0])) <= 12.001
+    driver.plan.mode = 'holding'
+    driver.tracking_step(time.monotonic(), 0.05)
+    assert not driver.motion.velocity.any()
+
+
+@pytest.mark.parametrize(
+    'driver',
+    [dict(fast_tracking=True, speed_deg_s=12.0, acceleration_deg_s2=24.0, motor_speed_deg_s=20.0)],
+    indirect=True,
+)
+@pytest.mark.parametrize('mode', ['searching', 'sound_search', 'hot', 'reverse'])
+def test_fast_tracking_exit(driver, mode):
+    from types import SimpleNamespace
+
+    enable(driver)
+    driver.motion.velocity[0] = np.radians(24)
+    driver.mode = 'tracking'
+    driver.plan = SimpleNamespace(
+        mode='tracking' if mode in ('hot', 'reverse') else mode,
+        velocity=[np.radians(-24 if mode == 'reverse' else 24), 0.0],
+        stable_targets=3,
+        reset_velocity=False,
+        limited=[],
+        pan_lower=2000.0,
+        pan_upper=2100.0,
+    )
+    if mode == 'hot':
+        driver.bus = MagicMock(health={'shoulder_pan': {'temperature': 50}})
+    try:
+        driver.tracking_step(time.monotonic(), 0.05)
+        speed = np.degrees(driver.motion.velocity[0])
+        assert abs(speed) <= 12.001
+        assert speed < 0 if mode == 'reverse' else speed > 0
+    finally:
+        driver.bus = None

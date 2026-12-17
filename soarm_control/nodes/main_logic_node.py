@@ -17,6 +17,7 @@ class MainLogicNode(Node):
     def __init__(self):
         super().__init__('main_logic')
         group = ReentrantCallbackGroup()
+        self.hand_reach = self.declare_parameter('hand_reach', False).value
         self.lock = Lock()
         self.seen_calls = set()
 
@@ -101,10 +102,13 @@ class MainLogicNode(Node):
                 return finish(goal, result(ExecuteTool, status, reservation.message))
             try:
                 goal.publish_feedback(ExecuteTool.Feedback(status='arm_reserved'))
-                motion = ExecuteMotion.Goal(motion_name='ArmHello', reservation_id=ticket)
+                offer = self.hand_reach and json.loads(call.arguments_json)['intent'] == 'greeting'
+                motion = ExecuteMotion.Goal(
+                    motion_name='ArmHelloReach' if offer else 'ArmHello', reservation_id=ticket
+                )
                 handle = wait_result(self.arm.send_goal_async(motion), 2.0)
                 if handle.accepted:
-                    reply = wait_result(handle.get_result_async(), WAVE_TIMEOUT + 4).result
+                    reply = wait_result(handle.get_result_async(), WAVE_TIMEOUT + 14).result
                 else:
                     reply = result(ExecuteMotion, 'arm_goal_rejected')
             finally:

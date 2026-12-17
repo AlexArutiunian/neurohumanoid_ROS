@@ -102,10 +102,3 @@ def wave_request(text):
             words,
         )
     )
-
-
-def wave_intent(text):
-    if wave_request(text):
-        return 'requested'
-    if re.fullmatch(r'(?:привет|здравствуй|здравствуйте)[, ]+абу[.!]*', text.strip(), re.I):
-        return 'greeting'

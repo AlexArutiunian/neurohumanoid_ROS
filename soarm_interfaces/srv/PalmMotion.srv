@@ -1,0 +1,6 @@
+# Same reservation as the completed wave. Repeated calls forward the latest observation.
+string reservation_id
+soarm_interfaces/HandTarget target
+---
+string status
+string message

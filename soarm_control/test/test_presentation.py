@@ -430,7 +430,7 @@ def test_one_rate_recovery_preserves_bookmark_and_respects_pause(monkeypatch, pa
     events, bridge, sent = Events(), Mock(), []
     events.put((None, {'slide': dict(page('a'), slide=4)}))
 
-    def fail(ws, events, robot, greeting, slide, talk):
+    def fail(ws, events, robot, greeting, slide, talk, calls):
         talk.show(slide, sent.append, 0)
         talk.spoken, talk.audible_seconds = 'Текст первого', 1.0
         raise RuntimeError('input_audio_rate_limit_exceeded')

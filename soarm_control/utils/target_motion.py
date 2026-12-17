@@ -1,5 +1,7 @@
 """Short world-direction memory for camera-motion compensation and lost-face coast."""
 
+import math
+
 import numpy as np
 
 from .wrist_orientation import unit_vector
@@ -47,7 +49,7 @@ class PanSearch:
     def start(self, now, anchor, direction, bounds, span, timeout):
         self.started, self.timeout = now, timeout
         self.lower, self.upper = max(bounds[0], anchor - span), min(bounds[1], anchor + span)
-        self.targets = [self.upper if direction >= 0 else self.lower]
+        self.targets = [self.upper if direction > 0 else self.lower] if direction else []
         self.phase = 0
 
     def target(self, now, position, blocked_direction=0):
@@ -65,7 +67,6 @@ class PanSearch:
 
 def search_direction(direction, velocity, camera_rotation, positive_pan_rotation):
     """Only a clear observed side may start a sweep."""
-    import math
 
     forward, shifted = camera_rotation[:, 2], positive_pan_rotation[:, 2]
     if direction is None or min(np.linalg.norm(forward[:2]), np.linalg.norm(direction[:2])) < 0.1:
@@ -88,3 +89,25 @@ def search_direction(direction, velocity, camera_rotation, positive_pan_rotation
         world_rate_deg_s=math.degrees(rate),
         discard_prediction=bool(edge * rate < 0),
     )
+
+
+def away_turn(position, bounds):
+    """One quarter turn toward the farther operating limit, in motor degrees."""
+    lo, hi = bounds
+    travel = max((lo - position, hi - position), key=abs)
+    return float(np.clip(travel * 360 / 4096, -90, 90))
+
+
+def sound_turn(forward, shifted, yaw_deg, angle_deg):
+    """Signed pan from the camera heading to the caller, in motor degrees."""
+    if np.linalg.norm(forward[:2]) < 0.1:
+        return None
+    yaw = math.atan2(forward[1], forward[0])
+    step = math.sin(math.atan2(shifted[1], shifted[0]) - yaw)
+    if abs(step) < 1e-6:
+        return None
+    current = (math.degrees(yaw) - yaw_deg + 180) % 360 - 180
+    delta = (angle_deg - current + 180) % 360 - 180
+    if abs(delta) > 150:
+        return None
+    return delta * math.copysign(1, step) if abs(delta) >= 8 else 0.0

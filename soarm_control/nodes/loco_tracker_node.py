@@ -12,13 +12,16 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo
+from std_msgs.msg import String
 
 from soarm_interfaces.msg import FaceTarget, TrackingCommand, TrackingState
 
 from ..utils.common import TRACKING_QOS
-from ..utils.target_motion import DirectionTarget, PanSearch, search_direction
+from ..utils.target_motion import DirectionTarget, PanSearch, away_turn, search_direction, sound_turn
 from ..utils.visual_servo import angular_velocity, camera_basis
 from ..utils.wrist_orientation import JOINTS, wrist_rotation
+
+ACTIVE_MODES = ('holding', 'centered', 'tracking', 'limited', 'predicting', 'searching', 'sound_search', 'averted')
 
 
 class LocoTrackerNode(Node):
@@ -37,6 +40,13 @@ class LocoTrackerNode(Node):
         self.face_visible = False
         self.last_frame_time = 0
         self.search = PanSearch()
+        self.call_active = False
+        self.averted = False
+        self.sound_elbow = self.declare_parameter('sound_elbow_ticks', -1).value
+        self.last_call = -math.inf
+        self.sound_yaw = self.declare_parameter('sound_yaw_deg', 180.0).value
+        if self.declare_parameter('sound_call', False).value:
+            self.create_subscription(String, '/audio/call', self.on_call, 1)
         self.loss_pan_anchor = None
         self.confirmed_x = 0.5
         self.loss_pan_direction = 1.0
@@ -60,6 +70,10 @@ class LocoTrackerNode(Node):
             return
         if self.state is None or self.state.generation != state.generation:
             self.clear_target()
+            if state.mode == 'averted':
+                self.averted = True
+        if state.mode in ('disabled', 'resume_tracking'):
+            self.averted = False
         self.state = state
         self.positions = dict(zip(JOINTS, state.positions, strict=True))
         self.origins = dict(zip(JOINTS, np.reshape(state.origin_rpy, (5, 3)), strict=True))
@@ -102,18 +116,24 @@ class LocoTrackerNode(Node):
             or not -0.03 <= now_ros - stamp < self.state.target_timeout
         ):
             self.last_frame_time = 0.0
-            self.clear_target()
+            self.clear_target('invalid_frame')
             return
         if stamp <= self.last_target_stamp:
             return  # replayed frames never refresh the target watchdog
         self.last_target_stamp = stamp
         self.last_frame_time = time.monotonic() - max(0.0, now_ros - stamp)
-        if (
-            not msg.valid
-            or msg.confidence < self.state.min_confidence
-            or not 0 <= msg.sensor_x < msg.image_width
-            or not 0 <= msg.sensor_y < msg.image_height
-        ):
+        # Still require fresh, valid camera frames throughout the turn.
+        if self.averted:
+            return
+        valid = (
+            msg.valid
+            and msg.confidence >= self.state.min_confidence
+            and 0 <= msg.sensor_x < msg.image_width
+            and 0 <= msg.sensor_y < msg.image_height
+        )
+        point = np.array([msg.sensor_x / msg.image_width, msg.sensor_y / msg.image_height])
+        jump = self.previous_target is not None and np.linalg.norm(point - self.previous_target) > 0.18
+        if not valid:
             if self.face_visible and self.target_motion.direction is not None and self.loss_pan_anchor is None:
                 # A missing face in the middle is an occlusion, not a pan request.
                 if 0.2 <= self.confirmed_x <= 0.8:
@@ -146,9 +166,11 @@ class LocoTrackerNode(Node):
             self.target, self.stable_targets, self.previous_target = None, 0, None
             self.face_visible = False
             return
+        if self.call_active:
+            self.search.clear()
+            self.call_active = False
+            self.cancel_velocity = True
         self.face_visible = True
-        point = np.array([msg.sensor_x / msg.image_width, msg.sensor_y / msg.image_height])
-        jump = self.previous_target is not None and np.linalg.norm(point - self.previous_target) > 0.18
         if jump:
             self.candidate_changed = True
         self.stable_targets = 1 if jump or self.target is None else self.stable_targets + 1
@@ -175,7 +197,100 @@ class LocoTrackerNode(Node):
             self.positions if positions is None else positions, self.origins, self.mount['encoder_zero']
         ) @ camera_basis(self.mount)
 
-    def clear_target(self):
+    def on_call(self, msg):
+        """Accept only a fresh local command during an operator-enabled tracking session."""
+        now = time.monotonic()
+        state = self.state
+        if not state or state.mode not in ACTIVE_MODES:
+            return
+        try:
+            event = json.loads(msg.data)
+            if not isinstance(event, dict) or event.get('command', 'here') not in ('here', 'away'):
+                return
+            away = event.get('command') == 'away'
+            stamp, started, angle = (float(event[k]) for k in ('stamp', 'started', 'angle_deg'))
+        except (ValueError, KeyError, TypeError, OverflowError):
+            return
+        if not (
+            0 <= now - stamp < 0.35
+            and stamp - self.last_call >= 4
+            and state.generation / 1e9 <= started < stamp
+            and stamp - started <= 4.5
+            and -90 <= angle <= 90
+            and 0 <= now - state.sample / 1e9 < 0.15
+        ):
+            return
+        if away and self.averted:
+            self.get_logger().info('Voice away ignored: already turning or averted')
+            return
+        if (
+            self.info is None
+            or now - min(self.info_received, self.last_frame_time) >= state.target_timeout
+            or not state.search_span_deg
+            or not state.search_timeout
+            or (not away and not self.averted and (self.face_visible or self.call_active))
+        ):
+            return
+        self.last_call = stamp
+        pan = 'shoulder_pan'
+        start = self.positions[pan]
+        if away:
+            turn = away_turn(start, self.bounds[pan])
+        else:
+            shifted = dict(self.positions)
+            shifted[pan] += 0.01 * 4096 / (2 * math.pi)
+            turn = sound_turn(
+                self.camera_rotation()[:, 2], self.camera_rotation(shifted)[:, 2], self.sound_yaw, angle
+            )
+            if turn is not None:
+                turn = float(np.clip(turn, -state.search_span_deg, state.search_span_deg))
+        if turn is None or turn * self.blocked_directions.get(pan, 0) > 0:
+            if away or self.averted:
+                self.clear_target()
+                self.averted = away
+            self.get_logger().warning('Voice turn skipped: blocked or ambiguous direction')
+            return
+        self.clear_target('voice_override')
+        self.averted = away
+        self.cancel_velocity = True
+        self.loss_event = dict(
+            reason='turn_away' if away else 'voice_call',
+            angle_deg=angle,
+            turn_deg=turn,
+            pan_start=start,
+            stamp=time.time(),
+        )
+        if not turn and (away or not self.elbow_delta()):
+            return
+        self.call_active = True
+        self.search.start(
+            now,
+            start,
+            np.sign(turn),
+            self.bounds[pan],
+            (abs(turn) or state.search_span_deg) * 4096 / 360,
+            state.search_timeout,
+        )
+        self.get_logger().info(
+            f'Voice {"away" if away else "here"} mic={angle:+.0f}° pan={start:.0f} turn={turn:+.1f}°'
+        )
+
+    def elbow_delta(self):
+        joint = 'elbow_flex'
+        lo, hi = self.bounds.get(joint, (1, 0))
+        if not lo <= self.sound_elbow <= hi:
+            return 0
+        delta = self.sound_elbow - self.positions[joint]
+        if abs(delta) <= 8 or delta * self.blocked_directions.get(joint, 0) > 0:
+            return 0
+        return delta
+
+    def clear_target(self, reason='interrupted'):
+        if self.call_active and self.averted:
+            moved = (self.positions['shoulder_pan'] - self.loss_event['pan_start']) * 360 / 4096
+            self.loss_event.update(stop=reason, moved_deg=round(moved, 2))
+            self.get_logger().info(f'Voice away stop={reason} moved={moved:+.1f}°')
+        self.call_active = False
         self.target, self.previous_target, self.stable_targets = None, None, 0
         self.error_px = None
         self.target_motion.clear()
@@ -217,11 +332,13 @@ class LocoTrackerNode(Node):
             mode='holding',
             velocity=[0.0] * len(state.joints),
         )
-        if state.mode in ('holding', 'centered', 'tracking', 'limited', 'predicting', 'searching'):
+        if state.mode in ACTIVE_MODES:
             cmd.reset_velocity = self.cancel_velocity
             self.cancel_velocity = False
             self.advance(cmd, now)
             cmd.can_yield = not cmd.reset_velocity and self.can_yield(now, cmd.mode)
+        elif self.call_active:
+            self.clear_target()
         cmd.stable_targets = self.stable_targets
         cmd.error_px = self.error_px or []
         cmd.search_phase = self.search.phase if self.search.started is not None else -1
@@ -238,7 +355,21 @@ class LocoTrackerNode(Node):
             and now - self.last_frame_time < self.state.target_timeout
         )
         if not stream_ok:
-            self.clear_target()
+            self.clear_target('camera_timeout')
+        if self.call_active:
+            if self.search_step(cmd, now):
+                return
+            reason = 'timeout' if now - self.search.started > self.search.timeout else 'turn_complete'
+            if (
+                self.averted
+                and abs(self.search.targets[0] - self.positions['shoulder_pan']) > 8
+                and reason != 'timeout'
+            ):
+                reason = 'blocked'
+            self.clear_target(reason)
+        if self.averted:
+            cmd.mode = 'averted'
+            return
         ray = (
             self.target_motion.camera_ray(
                 self.camera_rotation(),
@@ -317,16 +448,20 @@ class LocoTrackerNode(Node):
                 self.state.search_timeout,
             )
             cmd.reset_velocity = True
-        target = self.search.target(now, self.positions[pan], self.blocked_directions.get(pan, 0))
-        if target is None:
+        if now - self.search.started > self.search.timeout:
             return None
-        velocity = np.zeros(len(self.state.joints))
-        velocity[self.state.joints.index(pan)] = np.clip(
-            2 * (target - self.positions[pan]) * 2 * math.pi / 4096, -self.state.speed, self.state.speed
-        )
+        target = self.search.target(now, self.positions[pan], self.blocked_directions.get(pan, 0))
+        elbow = self.elbow_delta() if self.call_active and not self.averted else 0
+        if target is None and not elbow:
+            return None
+        delta = np.zeros(len(self.state.joints))
+        if target is not None:
+            delta[self.state.joints.index(pan)] = target - self.positions[pan]
+        if elbow:
+            delta[self.state.joints.index('elbow_flex')] = elbow
         cmd.pan_lower, cmd.pan_upper = float(self.search.lower), float(self.search.upper)
-        cmd.velocity = velocity.tolist()
-        self.error_px, cmd.mode = None, 'searching'
+        cmd.velocity = np.clip(2 * delta * 2 * math.pi / 4096, -self.state.speed, self.state.speed).tolist()
+        self.error_px, cmd.mode = None, 'sound_search' if elbow else 'searching'
         return True
 
 

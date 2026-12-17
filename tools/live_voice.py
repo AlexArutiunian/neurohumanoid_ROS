@@ -15,7 +15,7 @@ from contextlib import suppress
 
 import numpy as np
 from narration import HEARING, INSTRUCTIONS, INVITATION, Narration, slide_command
-from voice_gate import WakePhrase, contradicts_end, end_request, wave_intent, wave_request
+from voice_gate import WakePhrase, contradicts_end, end_request, wave_request
 from websockets.exceptions import ConnectionClosed, WebSocketException
 from websockets.sync.client import connect
 
@@ -26,9 +26,8 @@ PCM_RATE = 16000
 SINK_LATENCY = 0.06  # duplex_audio uses pacat --latency-msec=60
 
 POLICY = (
-    'Первое «Привет, Абу» уже обработано локально. Не вызывай для него ArmHello. '
-    'Только при новом обращении «Привет, Абу» или прямой просьбе помахать один раз '
-    'вызови ArmHello с intent greeting или requested соответственно. '
+    'Приветствие обрабатывается локально. На «Привет, Абу» только поздоровайся голосом. '
+    'Только на отдельную прямую просьбу помахать один раз вызови ArmHello с intent requested. '
     'Слова «с удовольствием» не запускают руку. Обработай только текущую реплику. '
     'При прямой просьбе помахать и отказе кратко назови причину. При обычном приветствии '
     'поздоровайся один раз без комментария о жесте. '
@@ -87,7 +86,7 @@ SESSION = {
                     'parameters': {
                         'type': 'object',
                         'additionalProperties': False,
-                        'properties': {'intent': {'type': 'string', 'enum': ['greeting', 'requested']}},
+                        'properties': {'intent': {'type': 'string', 'enum': ['requested']}},
                         'required': ['intent'],
                     },
                 },
@@ -124,7 +123,7 @@ SESSION = {
 class Calls:
     """Wait for a completed delegation. Never replay a physical tool call."""
 
-    def __init__(self):
+    def __init__(self, last_wave=-float('inf')):
         self.items = {}
         self.read_only = set()
         self.searching = {}
@@ -133,7 +132,7 @@ class Calls:
         self.tool_result = -float('inf')
         self.seen = set()
         self.pending = self.waiting = None
-        self.last = -float('inf')
+        self.last = last_wave
         self.awaiting_audio = False
 
     def wave(self, robot, cid, args, local=False):
@@ -217,13 +216,14 @@ class Calls:
                     continue
                 if item['name'] != 'ArmHello' or args not in ({'intent': 'greeting'}, {'intent': 'requested'}):
                     self.output(send, cid, {'status': 'rejected'})
-                elif self.pending or time.monotonic() - self.last < 7:
+                # Only Vosk can dispatch a greeting, even after a slow Live connection.
+                elif args['intent'] == 'greeting' or self.pending or time.monotonic() - self.last < 7:
                     self.output(send, cid, {'status': 'already_requested', 'spoken_followup': False})
                 elif (
                     self.searching
                     or self.snapshot
                     or not 0 <= time.monotonic() - last_input < 1.5
-                    or wave_intent(transcript) != args['intent']
+                    or not wave_request(transcript)
                 ):
                     print('ArmHello blocked: no fresh matching speech or lookup active', flush=True)
                     self.output(send, cid, {'status': 'rejected', 'spoken_followup': False})
@@ -297,7 +297,7 @@ class PresentationMic:
         return scores[i] ** 2 > 0.5 * power * (match @ match)
 
 
-def session(ws, events, robot, greeting, slide=None, talk=None):
+def session(ws, events, robot, greeting, slide=None, talk=None, calls=None):
     def send(event):
         ws.send(json.dumps(event))
 
@@ -343,7 +343,8 @@ def session(ws, events, robot, greeting, slide=None, talk=None):
         if event['type'] in ('error', 'session.closed'):
             raise RuntimeError(event.get('error', {}).get('code', event['type']))
     print('Live connected', flush=True)
-    calls = Calls()
+    if calls is None:
+        calls = Calls()
     threading.Thread(target=receive, daemon=True).start()
     # Send the recognized phrase only, then continue with the live microphone.
     for offset in range(0, len(greeting), 2560):
@@ -355,10 +356,6 @@ def session(ws, events, robot, greeting, slide=None, talk=None):
         )
     if not talk:
         send({'type': 'session.input_audio.append', 'audio': base64.b64encode(bytes(9600)).decode()})
-    # The wake clip passed the local two-word Vosk gate. Use the same ROS
-    # reservation and duplicate guard as any subsequent model invocation.
-    if greeting:
-        calls.wave(robot, uuid.uuid4().hex, {'intent': 'greeting'}, local=True)
     last_input = last_output = playback_end = last_voice = time.monotonic()
     mic = PresentationMic(last_input) if talk else None
     if talk:
@@ -575,6 +572,7 @@ def listen(command, key, gate):
 
     threading.Thread(target=capture, daemon=True).start()
     presenter = None
+    last_wave = -float('inf')
     try:
         while True:
             slide = None
@@ -595,6 +593,10 @@ def listen(command, key, gate):
                     if greeting:
                         break
             print('Presentation' if slide else 'Wake phrase detected', flush=True)
+            calls = Calls(last_wave)
+            if greeting:
+                # The ROS bridge handles motion asynchronously while Live connects.
+                calls.wave(robot, uuid.uuid4().hex, {'intent': 'greeting'}, local=True)
             reason = 'disconnected'
             try:
                 with connect(
@@ -606,7 +608,7 @@ def listen(command, key, gate):
                     try:
                         if slide and presenter is None:
                             presenter = Narration()
-                        reason = session(ws, events, robot, greeting, slide, presenter if slide else None)
+                        reason = session(ws, events, robot, greeting, slide, presenter if slide else None, calls)
                         print('Live ended:', reason, flush=True)
                     finally:
                         with suppress(ConnectionClosed):
@@ -620,6 +622,7 @@ def listen(command, key, gate):
                     code = type(exc).__name__
                 reason = code
                 print('Live unavailable:', code, file=sys.stderr)
+            last_wave = calls.last
             pending_slide = None
             if slide and presenter:
                 if slide['state'] in ('idle', 'finished') or reason == 'end transcript':

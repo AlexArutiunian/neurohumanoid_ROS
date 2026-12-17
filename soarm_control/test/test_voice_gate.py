@@ -102,17 +102,17 @@ def test_speech_starts_at_dispatch_and_has_no_completion_report(monkeypatch, sta
     clock = Mock()
     clock.monotonic.return_value = 0.0
     monkeypatch.setattr(live, 'time', clock)
-    item = dict(type='function_call', name='ArmHello', call_id='w', arguments='{"intent":"greeting"}')
+    item = dict(type='function_call', name='ArmHello', call_id='w', arguments='{"intent":"requested"}')
 
     def stream():
-        yield ws, dict(type='session.input_transcript.delta', delta='Привет, Абу!')
+        yield ws, dict(type='session.input_transcript.delta', delta='Абу, помаши!')
         for kind, body in [
             ('created', {'response': {'id': 'r'}}),
             ('output_item.done', {'item': item}),
             ('completed', {'response': {'id': 'r'}}),
         ]:
             yield ws, dict(type='response.event', delegation_id='d', event=dict(type='response.' + kind, **body))
-        robot.assert_called_once_with({'call_id': 'w', 'args': {'intent': 'greeting'}, 'local': False})
+        robot.assert_called_once_with({'call_id': 'w', 'args': {'intent': 'requested'}, 'local': False})
         assert json.loads(ws.send.call_args.args[0])['type'] != 'response.create'
         if status == 'completed':
             yield None, {'reserved': 'w'}
@@ -124,8 +124,8 @@ def test_speech_starts_at_dispatch_and_has_no_completion_report(monkeypatch, sta
         )
         assert sent[-1]['type'] == 'response.create'
         clock.monotonic.return_value = 0.25
-        yield ws, {'type': 'session.output_audio.delta', 'delta': 'greeting'}
-        robot.assert_called_with({'audio': 'greeting'})
+        yield ws, {'type': 'session.output_audio.delta', 'delta': 'ABQ='}
+        robot.assert_called_with({'audio': 'ABQ='})
         clock.monotonic.return_value = 2.6
         yield None, {'call_id': 'w', 'result': {'status': status}}
         assert ws.send.call_count == len(sent)
@@ -290,12 +290,20 @@ def test_confirmed_wake_sends_one_wave_even_if_model_also_calls(monkeypatch, sta
     ws.recv.return_value = '{"type":"session.started"}'
     monkeypatch.setattr(live, 'threading', Mock())
 
+    clock = Mock()
+    monkeypatch.setattr(live, 'time', clock)
+    clock.monotonic.return_value = 0.0
+    calls = live.Calls()
+    calls.wave(robot, 'wake', {'intent': 'greeting'}, local=True)
+
     def stream():
         request = robot.call_args.args[0]
         assert request['args'] == {'intent': 'greeting'}
         assert not request['local']  # no refusal prompt during a background greeting
         yield None, {'call_id': request['call_id'], 'result': {'status': status}}
         assert not any(json.loads(c.args[0])['type'] == 'response.create' for c in ws.send.call_args_list)
+        clock.monotonic.return_value = 10.0  # Late replay after the cooldown.
+        yield ws, dict(type='session.input_transcript.delta', delta='Привет, Абу!')
         item = dict(type='function_call', name='ArmHello', call_id='late', arguments='{"intent":"greeting"}')
         for kind, body in [
             ('created', {'response': {'id': 'r'}}),
@@ -310,7 +318,7 @@ def test_confirmed_wake_sends_one_wave_even_if_model_also_calls(monkeypatch, sta
         yield ws, {'type': 'session.closed'}
 
     events.get.side_effect = stream()
-    assert live.session(ws, events, robot, b'confirmed wake') == 'server closed'
+    assert live.session(ws, events, robot, b'confirmed wake', calls=calls) == 'server closed'
     robot.assert_called_once()
 
 
@@ -510,6 +518,7 @@ def test_web_result_cannot_request_local_tools_in_same_delegation():
 @pytest.mark.parametrize(
     'text,age,expected',
     [
+        ('Привет, Абу!', 0.2, False),
         ('Найди в интернете погоду в Москве', 0.2, False),
         ('Что нового в робототехнике?', 2.08, False),
         ('Почему ты не помахал?', 0.2, False),
@@ -575,3 +584,29 @@ def test_web_blocks_wave_even_in_a_different_delegation():
     )
     event('gesture', 'completed', response={'id': 'b'})
     assert not robot and json.loads(output[0]['item']['output'])['status'] == 'rejected'
+
+
+def test_vosk_wave_precedes_connection_and_survives_offline(monkeypatch):
+    pytest.importorskip('websockets.sync.client')
+    from unittest.mock import Mock
+
+    import live_voice as live
+
+    bridge, gate, events = Mock(), Mock(), Mock()
+    gate.feed.return_value = b'confirmed wake'
+    events.get.side_effect = [(None, {'audio': 'ABQ='})] * 2 + [EOFError('done')]
+    events.empty.return_value = True
+    monkeypatch.setattr(live, 'queue', Mock(Queue=Mock(return_value=events)))
+    monkeypatch.setattr(live, 'subprocess', Mock(Popen=Mock(return_value=bridge)))
+    monkeypatch.setattr(live, 'threading', Mock())
+
+    def offline(*args, **kwargs):
+        # Even two rapid offline wakes must dispatch just one ROS command.
+        messages = [json.loads(c.args[0]) for c in bridge.stdin.write.call_args_list if c.args[0].strip()]
+        assert len(messages) == 1 and messages[0]['args'] == {'intent': 'greeting'}
+        raise OSError('offline')
+
+    monkeypatch.setattr(live, 'connect', Mock(side_effect=offline))
+    with pytest.raises(EOFError, match='done'):
+        live.listen([], '', gate)
+    assert live.connect.call_count == 2

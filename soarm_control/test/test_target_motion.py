@@ -87,3 +87,25 @@ def test_departure_direction_handles_world_heading_wrap():
     direction = rotation(2, math.radians(30)) @ camera[:, 2]
     sign, meta = search_direction(direction, np.zeros(3), camera, rotation(2, 0.01) @ camera)
     assert sign == 1.0 and abs(meta['edge_deg'] - 30) < 1e-6
+
+
+def test_away_chooses_longer_side_before_clipping():
+    from soarm_control.utils.target_motion import away_turn
+
+    assert away_turn(2795, (713, 3407)) == -90
+    assert away_turn(1700, (713, 3407)) == 90
+    assert away_turn(2100, (713, 3407)) == -90
+    assert away_turn(2048, (1536, 2304)) == -45
+
+
+def test_voice_here_accounts_for_current_yaw():
+    import math
+
+    from soarm_control.utils.target_motion import sound_turn
+
+    for side in (-1, 1):
+        angle = math.radians(180 + 30 * side)
+        forward = rotation(2, angle)[:, 0]
+        shifted = rotation(2, angle - 0.01)[:, 0]
+        assert sound_turn(forward, shifted, 180, 30 * side) == 0
+        assert abs(sound_turn(forward, shifted, 180, -30 * side) - 60 * side) < 1e-6

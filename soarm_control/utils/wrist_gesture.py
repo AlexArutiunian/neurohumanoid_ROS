@@ -24,6 +24,7 @@ class WristGesture:
         fast=False,
         neutral=None,
     ):
+        self.palm = None
         self.origin = (start if neutral is None else neutral) if return_to is None else return_to
         if return_to is None and list(offsets) == [30, -30, 0]:
             if abs(self.origin - start) > AMPLITUDE:

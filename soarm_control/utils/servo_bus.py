@@ -6,6 +6,10 @@ import termios
 import time
 
 
+def tracking_limit(base_speed):
+    return min(2 * base_speed, math.radians(24))
+
+
 class ServoBus:
     def __init__(
         self,
@@ -20,6 +24,9 @@ class ServoBus:
         motor_speed_rad=None,
         motor_acceleration=254,
         max_following_error_ticks=None,
+        fast_joints=(),
+        temperature_warning=50,
+        temperature_log=None,
     ):
         import scservo_sdk as sdk
 
@@ -29,6 +36,9 @@ class ServoBus:
         self.calibration = calibration
         self.speed_rad = speed_rad
         self.motor_speed_rad = speed_rad if motor_speed_rad is None else motor_speed_rad
+        self.fast_joints = set(fast_joints)
+        if not self.fast_joints.issubset({'shoulder_pan', 'elbow_flex', 'wrist_flex'}):
+            raise ValueError('Fast tracking is restricted to tracking axes')
         self.motor_acceleration = motor_acceleration
         self.following = (
             max(5, speed_rad * 4096 / (2 * math.pi) * 0.35)
@@ -39,6 +49,10 @@ class ServoBus:
             raise ValueError('Invalid native motor profile; speed must cover trajectory and stay <=20 deg/s')
         self.min_voltage, self.max_voltage = min_voltage, max_voltage
         self.max_temperature, self.max_load = max_temperature, max_load
+        self.temperature_warning = temperature_warning
+        self.temperature_log = temperature_log
+        self.firmware_limits = {}
+        self.spike_at = {}
         self.health = {}
         self.last_health = 0
         self.armed = False
@@ -55,6 +69,7 @@ class ServoBus:
                 if self.read_register(name, 3, 2) != 777:
                     raise RuntimeError(f'{name}: this driver supports verified STS3215 model 777 only')
                 firmware_temperature = self.read_register(name, 13, 1)
+                self.firmware_limits[name] = firmware_temperature
                 if max_temperature > firmware_temperature - 10:
                     raise RuntimeError(f'{name}: software temperature limit must stay 10 C below firmware limit')
                 if self.read_register(name, 33, 1) != 0:
@@ -108,6 +123,35 @@ class ServoBus:
         self.positions, self.last_read = result, time.monotonic()
         return dict(result)
 
+    def check_temperature(self, name, raw, previous):
+        # Only an isolated jump from a recent cool sample can be a bad packet.
+        now = time.monotonic()
+        if (
+            raw >= self.firmware_limits[name]
+            or previous is None
+            or not 0 < previous < self.temperature_warning
+            or now - self.last_health > 0.45
+            or now - self.spike_at.get(name, -math.inf) < 30
+        ):
+            return raw
+        # STS: read temperature alone, then the voltage/temperature pair again.
+        # No new motion command can be issued during these synchronous checks.
+        direct = self.read_register(name, 63, 1)
+        pair = self.read_register(name, 62, 2)
+        if not self.min_voltage <= (pair & 255) / 10.0 <= self.max_voltage or self.read_register(name, 65, 1):
+            raise RuntimeError(f'{name}: unsafe telemetry during temperature check')
+        repeat = pair >> 8
+        normal = (previous, direct, repeat)
+        isolated = min(normal) > 0 and max(normal) < self.temperature_warning and max(normal) - min(normal) <= 2
+        if isolated:
+            self.spike_at[name] = now
+        if self.temperature_log:
+            self.temperature_log(
+                f'{name} temperature C: previous={previous} raw={raw} direct={direct} '
+                f'repeat={repeat} isolated={isolated}'
+            )
+        return max(direct, repeat) if isolated else max(raw, direct, repeat)
+
     def read(self, *, monitor_temperature=False):
         result = self.read_positions()
         if time.monotonic() - self.last_health > 0.2:
@@ -117,6 +161,7 @@ class ServoBus:
                 voltage, temperature = (supply & 255) / 10.0, supply >> 8
                 load = self.read_register(name, 60, 2) & 0x3FF
                 status = self.read_register(name, 65, 1)
+                previous = self.health.get(name, {}).get('temperature')
                 self.health[name] = dict(
                     voltage=voltage,
                     temperature=temperature,
@@ -128,6 +173,10 @@ class ServoBus:
                 )
                 if not self.min_voltage <= voltage <= self.max_voltage or load >= self.max_load or status:
                     raise RuntimeError(f'{name}: unsafe telemetry {self.health[name]}')
+                if monitor_temperature and temperature >= self.max_temperature:
+                    health = self.health[name]
+                    health['temperature_raw'] = temperature
+                    health['temperature'] = self.check_temperature(name, temperature, previous)
             self.last_health = time.monotonic()
         if not monitor_temperature:
             for name, health in self.health.items():
@@ -149,13 +198,18 @@ class ServoBus:
                 or abs(positions[name] - self.positions[name]) > 2
             ):
                 raise RuntimeError(f'{name}: enable target must equal measured position within calibration')
-        speed = max(1, round(self.motor_speed_rad * 4096 / (2 * math.pi)))
         try:
             for name in self.calibration:
+                limit = self.motor_speed_rad
+                if name in self.fast_joints:
+                    limit = max(limit, tracking_limit(self.speed_rad))
+                speed = max(1, round(limit * 4096 / math.tau))
                 # Same documented SRAM acceleration used by the installed
                 # working LeRobot driver. Trajectory slew remains host-bounded.
                 self.write_register(name, 41, self.motor_acceleration, 1)
                 self.write_register(name, 46, speed, 2)
+                if name in self.fast_joints and self.read_register(name, 46, 2) != speed:
+                    raise RuntimeError(f'{name}: tracking speed readback mismatch')
                 self.write_register(name, 42, positions[name], 2)
                 self.last_written_goal[name] = round(positions[name])
             for name in self.calibration:

@@ -22,6 +22,10 @@ fetch_model() {
 fetch_model face_detection_yunet_2023mar.onnx \
     8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4 \
     https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx
+fetch_model palm_detection_mediapipe_2023feb.onnx 78ff51c38496b7fc8b8ebdb6cc8c1abb02fa6c38427c6848254cdaba57fcce7c \
+    https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/palm_detection_mediapipe/palm_detection_mediapipe_2023feb.onnx
+fetch_model handpose_estimation_mediapipe_2023feb.onnx db0898ae717b76b075d9bf563af315b29562e11f8df5027a1ef07b02bef6d81c \
+    https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/handpose_estimation_mediapipe/handpose_estimation_mediapipe_2023feb.onnx
 fetch_model vosk-model-small-ru-0.22.zip \
     961d5ff98a17f4aa6de69864d0aa71fa5bac682301d2b5d17a3f24c5c99a46d4 \
     https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip

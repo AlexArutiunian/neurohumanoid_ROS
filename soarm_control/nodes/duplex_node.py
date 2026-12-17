@@ -12,7 +12,7 @@ import rclpy
 from rclpy.action import ActionClient
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from std_msgs.msg import String
+from std_msgs.msg import Empty, String
 from std_srvs.srv import Trigger
 
 from soarm_interfaces.action import ExecuteTool
@@ -151,6 +151,7 @@ def audio_bridge(args=None):
     audio = ['--raw', '--format=s16le', '--rate=16000', '--channels=1', '--latency-msec=60']
     sink = os.getenv('PULSE_SINK', '@DEFAULT_SINK@')
     node.create_subscription(String, '/loco/status', arm_status, 1)
+    speaking = node.create_publisher(Empty, '/audio/speaking', 1)
     narrated = node.create_publisher(String, '/presentation/narrated', 10)
     presenting = False
     revision = None
@@ -199,7 +200,10 @@ def audio_bridge(args=None):
         for line in sys.stdin:
             event = json.loads(line)
             if 'audio' in event:
-                speaker.stdin.write(base64.b64decode(event['audio'], validate=True))
+                pcm = base64.b64decode(event['audio'], validate=True)
+                if speaking.get_subscription_count() and any(abs(x) > 256 for x in memoryview(pcm).cast('h')[::8]):
+                    speaking.publish(Empty())
+                speaker.stdin.write(pcm)
             elif 'navigate' in event:
                 token, command = event['revision'], event['navigate']
                 args = {}

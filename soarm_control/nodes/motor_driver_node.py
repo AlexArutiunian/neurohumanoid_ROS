@@ -19,10 +19,11 @@ from std_msgs.msg import String
 from std_srvs.srv import SetBool
 
 from soarm_interfaces.msg import TrackingCommand, TrackingState
-from soarm_interfaces.srv import OperatorSession, ReserveArm, WristMotion
+from soarm_interfaces.srv import OperatorSession, PalmMotion, ReserveArm, WristMotion
 
 from ..utils.common import TRACKING_QOS
-from ..utils.servo_bus import ServoBus
+from ..utils.palm_reach import PalmReach
+from ..utils.servo_bus import ServoBus, tracking_limit
 from ..utils.telemetry import write_telemetry
 from ..utils.visual_servo import BoundedMotion
 from ..utils.wrist_gesture import ROLL, WristGesture
@@ -61,10 +62,12 @@ class MotorDriverNode(Node):
         defaults.update(status_output='', allow_arm_hello=False, fast_arm_hello=False, with_tracker=True)
         defaults.update(motor_speed_deg_s=12.0, motor_acceleration=254, wrist_speed_deg_s=0.0)
         defaults.update(max_following_error_deg=4.0, prediction_timeout=1.2)
+        defaults.update(sound_elbow_ticks=-1, fast_tracking=False)
         defaults.update(search_span_deg=30.0, search_timeout=16.0)
         for name, value in defaults.items():
             self.declare_parameter(name, value)
         self.p = lambda name: self.get_parameter(name).value
+        self.sound_elbow = self.p('sound_elbow_ticks')
         self.dry_run = self.p('dry_run')
         self.bus = None
         self.enabled = False
@@ -94,6 +97,9 @@ class MotorDriverNode(Node):
         self.create_service(OperatorSession, '/motor/operator', self.operator_command)
         self.create_service(ReserveArm, '/motor/reserve_arm', self.reserve)
         self.create_service(WristMotion, '/motor/wrist_motion', self.wrist_motion)
+        self.hand_reach = self.declare_parameter('hand_reach', False).value
+        if self.hand_reach:
+            self.create_service(PalmMotion, '/motor/palm_motion', self.palm_motion)
         self.cooled_since = None
         self.configured = False
         self.control_timer = self.create_timer(0.05, self.tick, clock=Clock(clock_type=ClockType.STEADY_TIME))
@@ -120,6 +126,11 @@ class MotorDriverNode(Node):
             Path(get_package_share_directory('soarm_control')) / 'config/so101_new_calib.urdf'
         )
         root = ET.parse(urdf)
+        if self.hand_reach:
+            self.link_offsets = {
+                n: np.fromstring(root.find(f"joint[@name='{n}']/origin").get('xyz'), sep=' ')
+                for n in [*JOINTS, 'gripper_frame_joint']
+            }
         self.origins = {
             n: list(map(float, root.find(f"joint[@name='{n}']/origin").get('rpy').split())) for n in JOINTS
         }
@@ -180,10 +191,13 @@ class MotorDriverNode(Node):
             'max_temperature'
         ):
             raise ValueError('Invalid progress watchdog or temperature warning')
+        self.base_speed = speed
+        fast = self.p('fast_tracking') and self.with_tracker
+        peak = tracking_limit(speed) if fast else speed
         self.motion = BoundedMotion(
             self.joints,
             self.bounds,
-            speed,
+            peak,
             acceleration,
             excursion * 4096 / 360 if range_mode == 'session' else None,
             max_following_error_ticks=self.p('max_following_error_deg') * 4096 / 360,
@@ -204,6 +218,9 @@ class MotorDriverNode(Node):
                 adopt_existing_hold=self.p('adopt_existing_hold'),
                 motor_speed_rad=math.radians(self.p('motor_speed_deg_s')),
                 motor_acceleration=self.p('motor_acceleration'),
+                temperature_warning=self.p('temperature_warning'),
+                temperature_log=self.get_logger().warning,
+                fast_joints=self.joints if fast else (),
                 max_following_error_ticks=self.motion.following,
             )
             self.positions = self.bus.read()
@@ -285,23 +302,41 @@ class MotorDriverNode(Node):
         if (
             cmd.joints != self.joints
             or len(cmd.velocity) != len(self.joints)
-            or cmd.mode not in ('holding', 'centered', 'tracking', 'limited', 'predicting', 'searching')
+            or cmd.mode
+            not in (
+                'holding',
+                'centered',
+                'tracking',
+                'limited',
+                'predicting',
+                'searching',
+                'sound_search',
+                'averted',
+            )
             or not all(math.isfinite(v) and abs(v) <= self.motion.speed + 1e-9 for v in cmd.velocity)
             or not set(cmd.limited).issubset(self.joints)
             or len(cmd.error_px) not in (0, 2)
             or not all(map(math.isfinite, cmd.error_px))
         ):
             return
-        if cmd.mode in ('centered', 'holding') and any(cmd.velocity):
+        if cmd.mode in ('centered', 'holding', 'averted') and any(cmd.velocity):
             return
         if cmd.mode in ('tracking', 'centered', 'limited') and cmd.stable_targets < 3:
             return
-        if cmd.mode == 'searching':
+        if cmd.mode in ('searching', 'sound_search'):
             lo, hi = self.motion.effective_bounds('shoulder_pan') if self.motion.anchor else (0, 0)
-            if not lo <= cmd.pan_lower < cmd.pan_upper <= hi or any(
-                v for n, v in zip(cmd.joints, cmd.velocity, strict=True) if n != 'shoulder_pan'
-            ):
+            if not lo <= cmd.pan_lower < cmd.pan_upper <= hi or cmd.can_yield:
                 return
+            if cmd.mode == 'sound_search' and ('elbow_flex' not in self.joints or self.sound_elbow < 0):
+                return
+            for name, speed in zip(cmd.joints, cmd.velocity, strict=True):
+                if not speed or name == 'shoulder_pan':
+                    continue
+                if cmd.mode != 'sound_search' or name != 'elbow_flex':
+                    return
+                lo, hi = self.motion.effective_bounds(name)
+                if not lo <= self.sound_elbow <= hi or speed * (self.sound_elbow - self.positions[name]) <= 0:
+                    return
         self.reply = cmd
 
     def tracker_ready(self):
@@ -311,17 +346,29 @@ class MotorDriverNode(Node):
     def tracking_step(self, now, dt):
         cmd = self.plan
         if cmd is None:
-            if self.mode != 'holding':
+            if self.mode not in ('holding', 'averted'):
                 self.hold()
             return
-        if cmd.mode in ('holding', 'centered') or (cmd.mode == 'predicting' and not any(cmd.velocity)):
-            if self.mode not in ('holding', 'centered'):
+        if cmd.mode in ('holding', 'centered', 'averted') or (cmd.mode == 'predicting' and not any(cmd.velocity)):
+            if self.mode not in ('holding', 'centered', 'averted'):
                 self.hold()
             self.mode = cmd.mode
             return
-        if cmd.reset_velocity or (cmd.mode == 'searching' and self.mode != 'searching'):
+        if cmd.reset_velocity or (cmd.mode in ('searching', 'sound_search') and self.mode != cmd.mode):
             self.hold()
         velocity = np.array(cmd.velocity)
+        if self.motion.speed > self.base_speed:
+            # Search, prediction and thermal warnings always use the original trajectory.
+            hot = self.bus is not None and any(
+                h['temperature'] >= self.p('temperature_warning') for h in self.bus.health.values()
+            )
+            slow = cmd.mode != 'tracking' or cmd.stable_targets < 3 or hot
+            if slow:
+                velocity = np.clip(velocity, -self.base_speed, self.base_speed)
+            # Do not coast at the boosted speed after loss or a change of direction.
+            fast = np.abs(self.motion.velocity) > self.base_speed
+            if (slow and fast.any()) or np.any(fast & (self.motion.velocity * velocity < 0)):
+                self.motion.stop(self.positions)
         for i, name in enumerate(self.joints):
             blocked = self.blocked_directions.get(name, 0)
             if velocity[i] * blocked < 0:
@@ -329,7 +376,12 @@ class MotorDriverNode(Node):
             elif blocked:
                 velocity[i] = 0.0
         goal = self.motion.step(velocity, self.positions, dt)
-        if cmd.mode == 'searching':
+        if cmd.mode == 'sound_search':
+            joint = 'elbow_flex'
+            if joint in self.joints:
+                lo, hi = sorted((self.positions[joint], self.sound_elbow))
+                goal[joint] = self.motion.goal[joint] = float(np.clip(goal[joint], lo, hi))
+        if cmd.mode in ('searching', 'sound_search'):
             pan = 'shoulder_pan'
             # A sector may only shorten the step, never force a jump to its edge.
             lower = min(cmd.pan_lower, self.positions[pan])
@@ -375,7 +427,8 @@ class MotorDriverNode(Node):
         ):
             response.message = 'operator disabled, tracker absent or gesture running'
             return response
-        if self.tracking != request.data:
+        resume = request.data and self.mode == 'averted'
+        if self.tracking != request.data or resume:
             try:
                 self.hold()
             except Exception as exc:
@@ -384,6 +437,8 @@ class MotorDriverNode(Node):
                 return response
             self.clear_target()
             self.tracking = request.data
+            if resume:
+                self.mode = 'resume_tracking'
         response.success = True
         response.message = 'tracking' if self.tracking else 'gestures only'
         return response
@@ -495,7 +550,7 @@ class MotorDriverNode(Node):
                         [],
                         self.positions[ROLL],
                         self.bounds[ROLL],
-                        self.motion.speed,
+                        self.base_speed,
                         self.motion.acceleration,
                         self.motion.following,
                         time.monotonic(),
@@ -594,6 +649,9 @@ class MotorDriverNode(Node):
             self.renewed = self.last_tick = time.monotonic()
             response.message = 'reserved'
         else:
+            if self.gesture and self.gesture.palm and not self.gesture.palm.finished:
+                response.message = 'palm motion still running'
+                return response
             if (self.gesture and self.gesture.targets) or self.reservation != ticket:
                 response.message = 'wrong owner or gesture still running'
                 return response
@@ -652,10 +710,65 @@ class MotorDriverNode(Node):
         response.status = 'running' if self.gesture.targets else ('simulated' if self.dry_run else 'completed')
         return response
 
+    def palm_motion(self, request, response):
+        response.status = 'rejected'
+        now = time.monotonic()
+        if (
+            not self.hand_reach
+            or not self.enabled
+            or self.fault
+            or not self.gesture
+            or self.gesture.targets
+            or not request.reservation_id
+            or request.reservation_id != self.reservation
+            or now - self.renewed > 1.0
+        ):
+            response.message = 'completed wave and live reservation required'
+            return response
+        stamp = self.get_clock().now().nanoseconds / 1e9
+        if self.gesture.palm is None:
+            self.gesture.palm = PalmReach(now, stamp)
+        palm = self.gesture.palm
+        self.renewed = now
+        if palm.finished:
+            response.status = 'simulated' if self.dry_run else 'completed'
+            response.message = palm.result
+        else:
+            palm.observe(request.target, now, stamp)
+            response.status = 'running'
+        return response
+
+    def palm_step(self, now, dt):
+        palm = self.gesture.palm
+        if palm.finished:
+            return
+        if self.bus and any(h['temperature'] >= self.p('temperature_warning') for h in self.bus.health.values()):
+            palm.result = 'temperature_warning'
+        goal = palm.advance(self, now, self.get_clock().now().nanoseconds / 1e9, dt)
+        if self.mode != palm.phase and palm.phase in ('PalmReach', 'PalmReturn'):
+            self.get_logger().info(f'{palm.phase} joints={self.joints} target={palm.destination.round().tolist()}')
+        self.mode = palm.phase
+        if palm.result:
+            if palm.phase != 'PalmWait':
+                self.hold()
+            self.mode = 'reserved'
+            palm.finished = True
+            measured = [round(self.positions[n]) for n in self.joints]
+            self.get_logger().info(
+                f'Palm motion: {palm.result} phase={palm.phase} detection={palm.last_status} measured={measured}'
+            )
+        elif goal is not None:
+            if self.bus:
+                self.bus.command(goal)
+            else:
+                self.positions = dict(goal)
+
     def gesture_step(self, now, dt):
         running = self.gesture and self.gesture.targets
         recovery = not self.reservation
         if not recovery and now - self.renewed > 1.0:
+            if self.gesture and self.gesture.palm and not self.gesture.palm.finished:
+                raise RuntimeError('Palm motion lost controller heartbeat')
             if running:
                 raise RuntimeError('ArmHello lost controller heartbeat')
             self.reserve(ReserveArm.Request(reservation_id=self.reservation), ReserveArm.Response())
@@ -680,6 +793,8 @@ class MotorDriverNode(Node):
                 if recovery:
                     self.gesture = None
                     self.set_enabled(SetBool.Request(data=False), SetBool.Response())
+        elif self.gesture and self.gesture.palm:
+            self.palm_step(now, dt)
         else:
             self.mode = 'reserved'
 
@@ -852,6 +967,7 @@ class MotorDriverNode(Node):
             limited_joints=self.motion.limited,
             range_mode=self.p('range_mode'),
             error_px=list(t.error_px) if t and t.error_px else None,
+            tracking_speed_limit_deg_s=math.degrees(self.motion.speed),
             tracking_joints=self.joints,
             command_velocity_deg_s=self.command_velocity,
             no_progress=self.no_progress,
