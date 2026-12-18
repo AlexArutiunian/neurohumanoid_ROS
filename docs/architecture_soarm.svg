@@ -1,18 +1,88 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="700" viewBox="0 0 1120 700"><defs><marker id="a" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto-start-reverse"><path d="M0 0 L7 3.5 L0 7Z" fill="#222"/></marker></defs><rect width="1120" height="700" fill="white"/><g font-family="Arial, DejaVu Sans, sans-serif" fill="#111"><text x="60" y="35" font-size="22" font-weight="bold">SO-ARM-101: ROS 2, голосовое взаимодействие и презентация</text>
-<path d="M190 170 V270" fill="none" stroke="#222" stroke-width="1.5" stroke-dasharray="6 4"  marker-end="url(#a)"/><text x="200" y="218" text-anchor="start" font-size="12">/camera/wrist/image_raw</text>
-<path d="M320 100 H800" fill="none" stroke="#222" stroke-width="1.5"  marker-start="url(#a)" marker-end="url(#a)"/><text x="560" y="89" text-anchor="middle" font-size="12">Service: /camera/get_snapshot</text>
-<path d="M190 370 V410" fill="none" stroke="#222" stroke-width="1.5" stroke-dasharray="6 4"  marker-end="url(#a)"/><text x="200" y="395" text-anchor="start" font-size="12">/cv/face_target</text>
-<path d="M800 150 H550 V270" fill="none" stroke="#222" stroke-width="1.5"  marker-start="url(#a)" marker-end="url(#a)"/><text x="676" y="139" text-anchor="middle" font-size="12">Action: execute_tool</text>
-<path d="M930 170 V270" stroke-dasharray="6 4" fill="none" stroke="#222" stroke-width="1.5"  marker-start="url(#a)" marker-end="url(#a)"/><text x="940" y="216" text-anchor="start" font-size="12">status / narrated</text>
-<path d="M680 320 H800" fill="none" stroke="#222" stroke-width="1.5"  marker-start="url(#a)" marker-end="url(#a)"/><text x="740" y="309" text-anchor="middle" font-size="12">command</text>
-<path d="M440 370 V410 H375 V520 H320" fill="none" stroke="#222" stroke-width="1.5"  marker-start="url(#a)" marker-end="url(#a)"/><text x="425" y="460" text-anchor="middle" font-size="12">reserve_arm</text>
-<path d="M550 370 V510" fill="none" stroke="#222" stroke-width="1.5"  marker-start="url(#a)" marker-end="url(#a)"/><text x="560" y="410" text-anchor="start" font-size="12">execute_motion</text>
-<path d="M420 560 H320" fill="none" stroke="#222" stroke-width="1.5"  marker-start="url(#a)" marker-end="url(#a)"/><text x="370" y="549" text-anchor="middle" font-size="12">wrist_motion</text>
-<path d="M930 370 V510" fill="none" stroke="#222" stroke-width="1.5" stroke-dasharray="6 4"  marker-end="url(#a)"/><text x="940" y="433" text-anchor="start" font-size="12">HTTP · 8091</text>
-<rect x="60" y="70" width="260" height="100" fill="white" stroke="#222" stroke-width="1.3"/><text x="72" y="95" font-size="16" font-weight="bold">CameraNode</text><text x="72" y="119" font-size="13">USB-камера на запястье</text><text x="72" y="138" font-size="13">RGB + JPEG по запросу</text><rect x="60" y="270" width="260" height="100" fill="white" stroke="#222" stroke-width="1.3"/><text x="72" y="295" font-size="16" font-weight="bold">CV</text><text x="72" y="319" font-size="13">Детекция лица</text><text x="72" y="338" font-size="13">Координаты центра лица</text><rect x="60" y="410" width="260" height="45" fill="white" stroke="#222" stroke-width="1.3"/><text x="72" y="429" font-size="16" font-weight="bold">LocoTracker</text><text x="72" y="447" font-size="13">Расчёт скоростей суставов</text>
-<path d="M305 510 V455" stroke="#222" stroke-width="1.5" stroke-dasharray="6 4" marker-end="url(#a)"/><path d="M75 455 V510" stroke="#222" stroke-dasharray="6 4" marker-end="url(#a)"/>
-<text x="190" y="477" text-anchor="middle" font-size="12">↓ /loco/command</text><text x="190" y="495" text-anchor="middle" font-size="12">↑ /motor/tracking_state</text>
-<rect x="60" y="510" width="260" height="100" fill="white" stroke="#222" stroke-width="1.3"/><text x="72" y="535" font-size="16" font-weight="bold">MotorDriver</text><text x="72" y="559" font-size="13">Траектория и защита моторов</text><text x="72" y="578" font-size="13">Проверка резерва руки</text><rect x="420" y="270" width="260" height="100" fill="white" stroke="#222" stroke-width="1.3"/><text x="432" y="295" font-size="16" font-weight="bold">MainLogic</text><text x="432" y="319" font-size="13">Координация команд</text><text x="432" y="338" font-size="13">Резервирование движения</text><rect x="420" y="510" width="260" height="100" fill="white" stroke="#222" stroke-width="1.3"/><text x="432" y="535" font-size="16" font-weight="bold">ArmControl</text><text x="432" y="559" font-size="13">Жест приветствия</text><text x="432" y="578" font-size="13">Управление той же рукой</text><rect x="800" y="70" width="260" height="100" fill="white" stroke="#222" stroke-width="1.3"/><text x="812" y="95" font-size="16" font-weight="bold">Duplex</text><text x="812" y="119" font-size="13">Vosk, Live, микрофон и динамик</text><text x="812" y="138" font-size="13">Function Calling</text><rect x="800" y="270" width="260" height="100" fill="white" stroke="#222" stroke-width="1.3"/><text x="812" y="295" font-size="16" font-weight="bold">PresentationNode</text><text x="812" y="319" font-size="13">Слайды и сценарий</text><text x="812" y="338" font-size="13">Старт, пауза, продолжение</text><rect x="800" y="510" width="260" height="100" fill="white" stroke="#222" stroke-width="1.3"/><text x="812" y="535" font-size="16" font-weight="bold">Браузер</text><text x="812" y="559" font-size="13">Отображение слайдов</text><text x="812" y="578" font-size="13">Полноэкранный режим</text>
-<path d="M60 650 H110" fill="none" stroke="#222" stroke-width="1.5" stroke-dasharray="6 4"  marker-end="url(#a)"/><text x="120" y="654" text-anchor="start" font-size="12">Topic: данные</text><path d="M300 650 H350" fill="none" stroke="#222" stroke-width="1.5"  marker-start="url(#a)" marker-end="url(#a)"/><text x="360" y="654" text-anchor="start" font-size="12">Service / Action: запрос и ответ</text>
-<text x="60" y="678" font-size="12">Ошибки: /camera/error, /duplex/error, /presentation/error (диагностика). Моторный порт открыт только у MotorDriver.</text>
-</g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="960" viewBox="0 0 1240 960" role="img" aria-labelledby="title desc">
+  <title id="title">Абу и SO-ARM101 · основные связи ROS 2</title>
+  <desc id="desc">Детекторы получают кадры D415. Трекер и модуль жестов передают команды драйверу. Голосовой агент обращается к координатору и озвучивает слайды.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L8 4L0 8Z" fill="#222"/></marker>
+  </defs>
+  <rect width="1240" height="960" fill="white"/>
+  <g font-family="Liberation Sans, Arial, sans-serif" text-anchor="middle" fill="#161616">
+    <text x="23" y="39" font-size="25" text-anchor="start" font-weight="bold">SO-ARM101  /  ROS 2</text>
+    <path d="M678 31h52" fill="none" stroke="#222" stroke-width="1.8" marker-end="url(#arrow)"/>
+    <text x="744" y="37" font-size="18" text-anchor="start">Топик</text>
+    <path d="M866 31h52" fill="none" stroke="#222" stroke-dasharray="9 5" stroke-width="1.8" marker-end="url(#arrow)"/>
+    <text x="932" y="37" font-size="18" text-anchor="start">Сервис</text>
+    <path d="M1055 31h52" fill="none" stroke="#222" stroke-width="3.5" marker-end="url(#arrow)"/>
+    <text x="1121" y="37" font-size="18" text-anchor="start">Действие</text>
+    <rect x="25" y="107" width="290" height="92" stroke="#171717" stroke-width="2" fill="white"/>
+    <text x="170" y="148" font-size="23" font-weight="bold">/camera</text>
+    <text x="170" y="177" font-size="18">RGB и глубина D415</text>
+    <rect x="475" y="107" width="290" height="92" stroke="#171717" stroke-width="2" fill="white"/>
+    <text x="620" y="148" font-size="23" font-weight="bold">/face_detector</text>
+    <text x="620" y="177" font-size="18">Поиск лица</text>
+    <rect x="925" y="107" width="290" height="92" stroke="#171717" stroke-width="2" fill="white"/>
+    <text x="1070" y="148" font-size="23" font-weight="bold">/wrist_preview</text>
+    <text x="1070" y="177" font-size="18">Видео с рамками · 8090</text>
+    <rect x="25" y="309" width="290" height="92" stroke="#171717" stroke-width="2" fill="white"/>
+    <text x="170" y="350" font-size="23" font-weight="bold">/hand_detector</text>
+    <text x="170" y="379" font-size="18">Ладонь и расстояние</text>
+    <rect x="475" y="309" width="290" height="92" stroke="#171717" stroke-width="2" fill="white"/>
+    <text x="620" y="350" font-size="23" font-weight="bold">/loco_tracker</text>
+    <text x="620" y="379" font-size="18">Расчёт движения</text>
+    <rect x="925" y="309" width="290" height="92" stroke="#171717" stroke-width="2" fill="white"/>
+    <text x="1070" y="350" font-size="23" font-weight="bold">/sound_localizer</text>
+    <text x="1070" y="379" font-size="18">Направление голоса</text>
+    <rect x="25" y="511" width="290" height="92" stroke="#171717" stroke-width="2" fill="white"/>
+    <text x="170" y="552" font-size="23" font-weight="bold">/arm_control</text>
+    <text x="170" y="581" font-size="18">Взмах и подход к ладони</text>
+    <rect x="475" y="511" width="290" height="92" stroke="#171717" stroke-width="2" fill="#171717"/>
+    <text x="620" y="552" font-size="23" font-weight="bold" fill="white">/motor_driver</text>
+    <text x="620" y="581" font-size="18" fill="white">Управление приводами</text>
+    <rect x="925" y="511" width="290" height="92" stroke="#171717" stroke-width="2" fill="white"/>
+    <text x="1070" y="552" font-size="23" font-weight="bold">/arm_console</text>
+    <text x="1070" y="581" font-size="18">Команды оператора</text>
+    <rect x="25" y="731" width="290" height="92" stroke="#171717" stroke-width="2" fill="white"/>
+    <text x="170" y="772" font-size="23" font-weight="bold">/main_logic</text>
+    <text x="170" y="801" font-size="18">Координация действий</text>
+    <rect x="475" y="731" width="290" height="92" stroke="#171717" stroke-width="2" fill="white"/>
+    <text x="620" y="772" font-size="23" font-weight="bold">/duplex</text>
+    <text x="620" y="801" font-size="18">Диалог и озвучка</text>
+    <rect x="925" y="731" width="290" height="92" stroke="#171717" stroke-width="2" fill="white"/>
+    <text x="1070" y="772" font-size="23" font-weight="bold">/presentation</text>
+    <text x="1070" y="801" font-size="18">Показ слайдов · 8091</text>
+    <path d="M315 153H473" fill="none" stroke="#222" stroke-width="1.8" marker-end="url(#arrow)"/>
+    <text x="395" y="140" font-size="17">Кадр</text>
+    <path d="M765 153H923" fill="none" stroke="#222" stroke-width="1.8" marker-end="url(#arrow)"/>
+    <text x="845" y="140" font-size="17">Рамки лиц</text>
+    <path d="M170 199V307" fill="none" stroke="#222" stroke-width="1.8" marker-end="url(#arrow)"/>
+    <text x="273" y="259" font-size="17">Кадр и глубина</text>
+    <path d="M620 199V307" fill="none" stroke="#222" stroke-width="1.8" marker-end="url(#arrow)"/>
+    <text x="706" y="259" font-size="17">/cv/face_target</text>
+    <path d="M925 355H767" fill="none" stroke="#222" stroke-width="1.8" marker-end="url(#arrow)"/>
+    <text x="845" y="342" font-size="17">/audio/call</text>
+    <path d="M170 401V509" fill="none" stroke="#222" stroke-width="1.8" marker-end="url(#arrow)"/>
+    <text x="263" y="461" font-size="17">/cv/hand_target</text>
+    <path d="M315 557H473" fill="none" stroke="#222" stroke-dasharray="9 5" stroke-width="1.8" marker-end="url(#arrow)"/>
+    <text x="395" y="530" font-size="17">Взмах</text>
+    <text x="395" y="550" font-size="17">или подход</text>
+    <path d="M565 401V509" fill="none" stroke="#222" stroke-width="1.8" marker-end="url(#arrow)"/>
+    <text x="485" y="461" font-size="17">/loco/command</text>
+    <path d="M675 511V403" fill="none" stroke="#222" stroke-width="1.8" marker-end="url(#arrow)"/>
+    <text x="783" y="461" font-size="17">/motor/tracking_state</text>
+    <path d="M925 537H767" fill="none" stroke="#222" stroke-dasharray="9 5" stroke-width="1.8" marker-end="url(#arrow)"/>
+    <text x="845" y="523" font-size="17">/motor/operator</text>
+    <path d="M765 578H923" fill="none" stroke="#222" stroke-width="1.8" marker-end="url(#arrow)"/>
+    <text x="845" y="601" font-size="17">/loco/status</text>
+    <path d="M170 731V605" fill="none" stroke="#222" stroke-width="3.5" marker-end="url(#arrow)"/>
+    <text x="81" y="675" font-size="17">execute_motion</text>
+    <path d="M270 731V661H517V605" fill="none" stroke="#222" stroke-dasharray="9 5" stroke-width="1.8" marker-end="url(#arrow)"/>
+    <text x="395" y="647" font-size="17">/motor/reserve_arm</text>
+    <path d="M475 777H317" fill="none" stroke="#222" stroke-width="3.5" marker-end="url(#arrow)"/>
+    <text x="395" y="764" font-size="17">execute_tool</text>
+    <path d="M925 757H767" fill="none" stroke="#222" stroke-width="1.8" marker-end="url(#arrow)"/>
+    <text x="845" y="742" font-size="17">Слайд</text>
+    <path d="M765 798H923" fill="none" stroke="#222" stroke-width="1.8" marker-end="url(#arrow)"/>
+    <text x="845" y="820" font-size="17">Озвучено</text>
+    <path d="M170 823V906H1070V825" fill="none" stroke="#222" stroke-dasharray="9 5" stroke-width="1.8" marker-end="url(#arrow)"/>
+    <text x="620" y="894" font-size="17">/presentation/command</text>
+  </g>
+</svg>

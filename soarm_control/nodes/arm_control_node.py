@@ -1,6 +1,7 @@
 """Named gestures only. The motor driver remains the sole serial bus owner."""
 
 import time
+from threading import Event
 
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
@@ -22,6 +23,7 @@ class ArmControlNode(Node):
         self.wrist = self.create_client(WristMotion, '/motor/wrist_motion', callback_group=group)
         self.palm = self.create_client(PalmMotion, '/motor/palm_motion', callback_group=group)
         self.hand = HandTarget()
+        self.new_hand = Event()
         self.create_subscription(HandTarget, '/cv/hand_target', self.on_hand, qos_profile_sensor_data)
         self.server = ActionServer(
             self,
@@ -40,16 +42,19 @@ class ArmControlNode(Node):
 
     def on_hand(self, msg):
         self.hand = msg
+        self.new_hand.set()
 
     def offer(self, ticket):
-        deadline = time.monotonic() + 9
+        deadline = time.monotonic() + 15
         while self.context.ok() and time.monotonic() < deadline:
+            self.new_hand.clear()
             request = PalmMotion.Request(reservation_id=ticket, target=self.hand)
             reply = wait_result(self.palm.call_async(request), 0.5)
             if reply.status != 'running':
                 self.get_logger().info(f'Palm reach: {reply.message}')
                 return reply
-            time.sleep(0.06)
+            # Forward a new frame immediately. Keep the reservation alive during gaps.
+            self.new_hand.wait(0.1)
         raise TimeoutError('Palm motion timeout')
 
     def execute(self, goal):

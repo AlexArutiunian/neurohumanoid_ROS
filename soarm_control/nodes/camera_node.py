@@ -194,7 +194,6 @@ class CameraNode(Node):
         stamp = self.get_clock().now().to_msg()
         self.publish_frame(frame, stamp)
         if self.align and self.depth_pub.get_subscription_count() and self.last_frame - self.last_depth >= 0.085:
-            self.last_depth = self.last_frame
             try:
                 raw = frames.get_depth_frame()
                 if not raw or raw.get_frame_timestamp_domain() != color.get_frame_timestamp_domain():
@@ -214,6 +213,7 @@ class CameraNode(Node):
                 msg.header.stamp, msg.header.frame_id = stamp, self.latest[3]
                 msg.data = array('B', (depth.astype('<f4') * raw.get_units()).tobytes())
                 self.depth_pub.publish(msg)
+                self.last_depth = self.last_frame
             except (RuntimeError, cv2.error) as exc:
                 self.get_logger().warning(f'Depth skipped: {exc}', throttle_duration_sec=5)
 

@@ -10,7 +10,7 @@ from sensor_msgs.msg import CameraInfo, Image
 from soarm_interfaces.msg import HandTarget
 
 from ..utils.common import run
-from ..utils.palm import PalmDetector, palm_point
+from ..utils.palm import PalmDetector, measure_palm
 
 
 class HandDetectorNode(Node):
@@ -60,8 +60,9 @@ class HandDetectorNode(Node):
             if len(palms) == 1:
                 box, msg.confidence, landmarks = palms[0]
                 msg.box = (box / [w, h, w, h]).tolist()
-                point = palm_point(box, np.frombuffer(depth.data, '<f4').reshape(h, w), info.k, msg.flipped)
-                msg.status = 'no_depth'
+                msg.status, point = measure_palm(
+                    box, np.frombuffer(depth.data, '<f4').reshape(h, w), info.k, msg.flipped
+                )
                 if point:
                     msg.xyz = list(point)
                     msg.status = self.model.pose_status(frame, landmarks) if msg.confidence >= 0.8 else 'uncertain'

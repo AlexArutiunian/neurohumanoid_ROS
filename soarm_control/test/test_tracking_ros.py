@@ -148,6 +148,7 @@ def test_watchdog_fault_latches_and_dry_run_never_claims_physical_reservation(dr
     driver.last_tick = time.monotonic() - 1
     driver.tick()
     assert driver.fault and not driver.enabled
+    assert 'previous_ms: read=' in driver.fault and 'between=' in driver.fault
     req = ReserveArm.Request()
     req.acquire = True
     req.reservation_id = 'test'
@@ -1334,3 +1335,38 @@ def test_fast_tracking_exit(driver, mode):
         assert speed < 0 if mode == 'reverse' else speed > 0
     finally:
         driver.bus = None
+
+
+@pytest.mark.parametrize(
+    'driver',
+    [dict(HELLO, hand_reach=True, tracking_joints=['shoulder_pan', 'elbow_flex', 'wrist_flex'])],
+    indirect=True,
+)
+def test_palm_stop_holds_lift_without_changing_tracker_axes(driver):
+    from soarm_control.utils.palm_reach import PalmReach
+    from soarm_interfaces.srv import WristMotion
+
+    driver.positions.update(
+        shoulder_pan=2619, shoulder_lift=1471, elbow_flex=2320, wrist_flex=1585, wrist_roll=2048
+    )
+    driver.urdf_bounds = dict(driver.bounds, shoulder_lift=(1419, 3765), wrist_flex=(1572, 3890))
+    driver.palm_profile = dict(driver.mount, tip_in_camera_m=[0.025, -0.03, 0.095])
+    ticket = idle_for_hello(driver)
+    driver.motion.excursion = None
+    assert driver.reserve(ticket, ReserveArm.Response()).success
+    req = WristMotion.Request(reservation_id='hello', offsets_deg=[30, -30, 0])
+    assert driver.wrist_motion(req, WristMotion.Response()).status == 'running'
+    driver.gesture.targets.clear()
+    stamp = driver.get_clock().now().nanoseconds / 1e9
+    now = time.monotonic()
+    palm = driver.gesture.palm = PalmReach(now, stamp - 0.5)
+    palm.samples = [np.array([0.0, 0.0, 0.50])] * 3
+    palm.good_stamp = stamp
+    palm.received = now
+    for _ in range(24):
+        driver.palm_step(time.monotonic(), 0.05)
+    assert driver.mode == 'PalmReach' and 'shoulder_lift' not in driver.joints
+    assert driver.positions['shoulder_lift'] < 1471 - 10
+    before = dict(driver.positions)
+    assert driver.set_enabled(SetBool.Request(data=False), SetBool.Response()).success
+    assert driver.motion.goal == before and not driver.enabled

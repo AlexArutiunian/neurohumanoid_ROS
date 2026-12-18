@@ -38,8 +38,18 @@ class Preview(Node):
         self.create_subscription(kind, topic, self.frame, qos_profile_sensor_data)
         self.detection = {}
         self.hand = None
+        self.motion = {}
         self.create_subscription(HandTarget, '/cv/hand_target', self.on_hand, qos_profile_sensor_data)
         self.create_subscription(String, '/cv/face_status', self.on_status, 10)
+        self.create_subscription(String, '/loco/status', self.on_motion, qos_profile_sensor_data)
+
+    def on_motion(self, msg):
+        try:
+            state = json.loads(msg.data)
+            if isinstance(state, dict):
+                self.motion = state
+        except ValueError:
+            pass
 
     def on_hand(self, msg):
         with self.lock:
@@ -104,7 +114,13 @@ class Preview(Node):
                 )
                 if 0 <= age_hand < 0.4 and m.box[2] > 0:
                     hand = dict(box=m.box.tolist(), z=float(m.xyz[2]), status=m.status, valid=m.valid)
+            state = self.motion
+            stamp = state.get('stamp')
+            mode = (
+                state.get('mode') if isinstance(stamp, (int, float)) and 0 <= time.time() - stamp < 0.6 else None
+            )
             return dict(
+                mode=mode,
                 hand=hand,
                 fresh=fresh,
                 age_seconds=age,
@@ -118,7 +134,7 @@ PAGE = """<!doctype html><meta charset="utf-8"><title>Камера на запя
 <style>body{background:#151515;color:white;font:18px sans-serif;text-align:center}
 main{position:relative;display:inline-block}img{display:block;max-width:98vw;max-height:88vh}
 canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}</style>
-<p>Камера на запястье · ROS 2</p>
+<p id="title">Камера на запястье · ROS 2</p>
 <main><img id="video" src="/stream.mjpg" alt="Подключение камеры…"><canvas id="boxes"></canvas></main>
 <script>
 const video = document.querySelector('#video'), boxes = document.querySelector('#boxes');
@@ -136,8 +152,14 @@ const clear = () => ctx.clearRect(0,0,boxes.width,boxes.height);
 let expiry;
 async function update() {
   try {
-    const {fresh, detection:d, hand} = await (await fetch('/status', {cache:'no-store', signal:AbortSignal.timeout(1500)})).json();
+    const {fresh, detection:d, hand, mode} = await (await fetch('/status', {cache:'no-store', signal:AbortSignal.timeout(1500)})).json();
     video.style.visibility = fresh ? 'visible' : 'hidden';
+    const prompts = {
+      PalmWait:'Покажи открытую ладонь в центре · 45–60 см',
+      PalmReach:'Вижу ладонь · держи её на месте', PalmPause:'Держи ладонь на месте',
+      PalmReturn:'Возвращаюсь · держи ладонь на месте', fault:'Движение остановлено · проверь консоль'
+    };
+    document.querySelector('#title').textContent = prompts[mode] || 'Камера на запястье · ROS 2';
     clear();
     if (!hand && !d.width) return;
     boxes.width = d.width || 640; boxes.height = d.height || 360;
@@ -147,9 +169,15 @@ async function update() {
       const color = hand.valid && hand.z >= 0.36 && hand.z <= 1.1 ? '#35eaff' : '#ffe078';
       ctx.strokeStyle = ctx.fillStyle = color;
       ctx.lineWidth = 2; ctx.strokeRect(x,y,w,h);
-      const label = hand.valid ? 'Ладонь' : hand.status === 'back_of_hand' ? 'Тыльная сторона' : 'Кисть';
-      const depth = hand.z ? Math.round(hand.z*100)+' см' : 'нет глубины';
-      const text = label+' · '+depth;
+      const reasons = {
+        back_of_hand:'Разверни ладонь к камере', uncertain:'Держи ладонь ровно',
+        not_offered:'Раскрой ладонь пальцами вверх', clipped:'Смести кисть в центр',
+        no_depth:'Нет глубины', unstable_depth:'Нестабильная глубина',
+        too_small:'Поднеси ладонь ближе', invalid_size:'Проверь расстояние'
+      };
+      const label = hand.valid ? (hand.z < 0.36 ? 'Отодвинь ладонь' :
+        hand.z > 1.1 ? 'Поднеси ладонь ближе' : 'Ладонь') : reasons[hand.status] || 'Кисть';
+      const text = label + (hand.z ? ' · '+Math.round(hand.z*100)+' см' : '');
       ctx.fillText(text,Math.max(0,Math.min(x,boxes.width-ctx.measureText(text).width)),Math.max(14,y-6));
     }
     for (const face of d.faces || []) {
@@ -165,7 +193,7 @@ async function update() {
       ctx.fillStyle = 'white'; ctx.fillText(label,left+4,top+15);
     }
     clearTimeout(expiry); expiry = setTimeout(clear, 600);
-  } catch { clear(); }
+  } catch { clear(); document.querySelector('#title').textContent = 'Нет связи'; }
   finally { setTimeout(update, 100); }
 }
 update();

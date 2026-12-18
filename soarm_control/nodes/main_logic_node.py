@@ -1,12 +1,15 @@
 import json
+import time
 import uuid
 from threading import Lock
 
 from rclpy.action import ActionClient, ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
 
 from soarm_interfaces.action import ExecuteMotion, ExecuteTool
+from soarm_interfaces.msg import TrackingCommand
 from soarm_interfaces.srv import PresentationCommand, ReserveArm
 
 from ..utils.common import finish, result, run, wait_result
@@ -21,6 +24,8 @@ class MainLogicNode(Node):
         self.lock = Lock()
         self.seen_calls = set()
 
+        self.tracker = None
+        self.create_subscription(TrackingCommand, '/loco/command', self.on_command, qos_profile_sensor_data)
         self.driver = self.create_client(ReserveArm, '/motor/reserve_arm', callback_group=group)
         self.arm = ActionClient(self, ExecuteMotion, '/arm_control/execute_motion', callback_group=group)
         self.presentation = self.create_client(PresentationCommand, '/presentation/command', callback_group=group)
@@ -72,11 +77,43 @@ class MainLogicNode(Node):
         self.seen_calls.add(goal.call_id)
         return GoalResponse.ACCEPT
 
+    def on_command(self, cmd):
+        self.tracker = cmd
+
     def reserve_arm(self, reservation_id, acquire):
         request = ReserveArm.Request()
         request.reservation_id = reservation_id
         request.acquire = acquire
         return wait_result(self.driver.call_async(request), 4.0)
+
+    def reserve_greeting(self, ticket):
+        # No queued goal in the driver. Only retry after a new yieldable tracker sample.
+        initial = self.tracker
+        deadline = time.monotonic() + 3.0
+        reply = self.reserve_arm(ticket, True)
+        if initial and not reply.success and reply.message.startswith('tracking priority: '):
+            self.get_logger().info(f'ArmHello waiting up to 3 s ({reply.message})')
+            sample = initial.sample
+            while self.context.ok():
+                time.sleep(0.05)
+                cmd = self.tracker
+                # A hold, mode change or tracker restart invalidates the old request.
+                if time.monotonic() >= deadline or (cmd.generation, cmd.tracker_id) != (
+                    initial.generation,
+                    initial.tracker_id,
+                ):
+                    break
+                if cmd.can_yield and cmd.sample > sample:
+                    sample = cmd.sample
+                    reply = self.reserve_arm(ticket, True)
+                    if reply.success or not reply.message.startswith('tracking priority: '):
+                        break
+        # The physical standstill check may have finished after the deadline.
+        if reply.success and time.monotonic() >= deadline:
+            self.reserve_arm(ticket, False)
+            reply = ReserveArm.Response(message='tracking priority: greeting expired')
+        self.get_logger().info(f'ArmHello reservation: {reply.message}')
+        return reply
 
     def execute(self, goal):
         call = goal.request
@@ -96,19 +133,20 @@ class MainLogicNode(Node):
 
             # MotorDriver checks the tracker and verifies standstill before granting a reservation.
             ticket = uuid.uuid4().hex
-            reservation = self.reserve_arm(ticket, True)
+            greeting = json.loads(call.arguments_json)['intent'] == 'greeting'
+            reservation = self.reserve_greeting(ticket) if greeting else self.reserve_arm(ticket, True)
             if not reservation.success:
                 status = 'driver_disabled' if reservation.message == 'driver disabled' else 'tracking_priority'
                 return finish(goal, result(ExecuteTool, status, reservation.message))
             try:
                 goal.publish_feedback(ExecuteTool.Feedback(status='arm_reserved'))
-                offer = self.hand_reach and json.loads(call.arguments_json)['intent'] == 'greeting'
+                offer = self.hand_reach and greeting
                 motion = ExecuteMotion.Goal(
                     motion_name='ArmHelloReach' if offer else 'ArmHello', reservation_id=ticket
                 )
                 handle = wait_result(self.arm.send_goal_async(motion), 2.0)
                 if handle.accepted:
-                    reply = wait_result(handle.get_result_async(), WAVE_TIMEOUT + 14).result
+                    reply = wait_result(handle.get_result_async(), WAVE_TIMEOUT + 20).result
                 else:
                     reply = result(ExecuteMotion, 'arm_goal_rejected')
             finally:

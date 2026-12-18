@@ -28,3 +28,7 @@ bringup.json
 
 # Local face references
 gallery.npz
+
+# Local hand-eye measurements and fitted profile
+*.samples.json
+palm.json

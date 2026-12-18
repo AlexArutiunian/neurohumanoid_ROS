@@ -22,6 +22,7 @@ from soarm_interfaces.msg import TrackingCommand, TrackingState
 from soarm_interfaces.srv import OperatorSession, PalmMotion, ReserveArm, WristMotion
 
 from ..utils.common import TRACKING_QOS
+from ..utils.palm_ik import ARM, TICKS, PalmIK
 from ..utils.palm_reach import PalmReach
 from ..utils.servo_bus import ServoBus, tracking_limit
 from ..utils.telemetry import write_telemetry
@@ -89,6 +90,7 @@ class MotorDriverNode(Node):
             self.create_service(SetBool, '/loco/set_enabled', self.set_tracking)
         self.tracking = False
         self.last_tick = time.monotonic()
+        self.last_cycle = (0.0, 0.0, 0.0)
         self.last_publish = 0
         self.command_velocity = {}
         self.orientation = BinaryFlip()
@@ -202,6 +204,29 @@ class MotorDriverNode(Node):
             excursion * 4096 / 360 if range_mode == 'session' else None,
             max_following_error_ticks=self.p('max_following_error_deg') * 4096 / 360,
         )
+        self.palm_profile = None
+        profile = self.declare_parameter('palm_ik_file', '').value
+        if self.hand_reach and profile:
+            if range_mode != 'operating' or set(self.joints) != set(ARM) - {'shoulder_lift'}:
+                raise ValueError('Palm IK requires operating mode and the three-axis tracker')
+            self.palm_profile = json.loads(Path(profile).expanduser().read_text())
+            if (
+                type(self.palm_profile['samples']) is not int
+                or self.palm_profile['samples'] < 8
+                or not 0 <= self.palm_profile['max_residual_m'] <= 0.008
+                or not 0 <= self.palm_profile['rotation_spread_deg'] <= 3
+            ):
+                raise ValueError('Palm calibration failed quality checks')
+            self.urdf_bounds = {}
+            zero = self.mount.get('encoder_zero', 2048)
+            for name in ARM:
+                origin = zero[name] if isinstance(zero, dict) else zero
+                limit = root.find(f"joint[@name='{name}']/limit")
+                self.urdf_bounds[name] = (
+                    math.ceil(origin + float(limit.get('lower')) * TICKS),
+                    math.floor(origin + float(limit.get('upper')) * TICKS),
+                )
+            PalmIK(self, self.palm_profile)  # Reject bad geometry before opening the bus.
         # Never construct a serial bus in dry-run mode.
         self.positions = {n: (c['range_min'] + c['range_max']) / 2 for n, c in self.calibration.items()}
         if not self.dry_run:
@@ -581,6 +606,8 @@ class MotorDriverNode(Node):
                     if self.bus:
                         self.positions = self.bus.read_positions()
                     self.motion.anchor[ROLL] = self.positions[ROLL]
+                    if self.gesture.palm and self.gesture.palm.control:
+                        self.motion.anchor['shoulder_lift'] = self.positions['shoulder_lift']
                     self.return_pose = dict(self.positions) if self.return_origin is not None else None
                 self.gesture = None
                 self.reservation = ''
@@ -745,15 +772,36 @@ class MotorDriverNode(Node):
         if self.bus and any(h['temperature'] >= self.p('temperature_warning') for h in self.bus.health.values()):
             palm.result = 'temperature_warning'
         goal = palm.advance(self, now, self.get_clock().now().nanoseconds / 1e9, dt)
-        if self.mode != palm.phase and palm.phase in ('PalmReach', 'PalmReturn'):
-            self.get_logger().info(f'{palm.phase} joints={self.joints} target={palm.destination.round().tolist()}')
+        joints = palm.joints if palm.control else self.joints
+        if self.mode != palm.phase and palm.phase in ('PalmReach', 'PalmPause', 'PalmReturn'):
+            measured = [round(self.positions[n]) for n in joints]
+            metric = ''
+            if palm.control:
+                tip, _, _ = palm.ik.pose(self.positions)
+                metric = (
+                    f' travel_mm={1000 * np.linalg.norm(tip - palm.ik.start):.0f}'
+                    f' remaining_mm={1000 * np.linalg.norm(tip - palm.ik.target):.0f}'
+                    f' planned_gap_mm={1000 * palm.ik.remaining:.0f}'
+                    f' min_possible_gap_mm={1000 * palm.ik.min_gap:.0f}'
+                )
+            self.get_logger().info(
+                f'{palm.phase} joints={joints} measured={measured} target={palm.destination.round().tolist()}{metric}'
+            )
+        if palm.control:
+            # Keep the existing drift check against the last commanded lift.
+            # On interruption, hold the measured shoulder instead of snapping home.
+            if palm.result:
+                self.motion.anchor['shoulder_lift'] = self.positions['shoulder_lift']
+            elif goal is not None:
+                self.motion.anchor['shoulder_lift'] = goal['shoulder_lift']
+                self.motion.goal = dict(goal)
         self.mode = palm.phase
         if palm.result:
             if palm.phase != 'PalmWait':
                 self.hold()
             self.mode = 'reserved'
             palm.finished = True
-            measured = [round(self.positions[n]) for n in self.joints]
+            measured = [round(self.positions[n]) for n in joints]
             self.get_logger().info(
                 f'Palm motion: {palm.result} phase={palm.phase} detection={palm.last_status} measured={measured}'
             )
@@ -878,6 +926,7 @@ class MotorDriverNode(Node):
         try:
             if self.bus is not None:
                 self.positions = self.bus.read(monitor_temperature=True)
+            read_end = time.monotonic()
             if self.enabled and self.operator and now - self.operator_seen > 0.6:
                 self.set_enabled(SetBool.Request(data=False), SetBool.Response())
                 return
@@ -885,7 +934,12 @@ class MotorDriverNode(Node):
                 if self.bus and any(not h['torque'] for h in self.bus.health.values()):
                     raise RuntimeError('Lost servo torque while enabled')
                 if dt > 0.15:
-                    raise RuntimeError(f'Control loop watchdog exceeded 150 ms ({dt * 1000:.1f} ms)')
+                    read, control, publish = self.last_cycle
+                    raise RuntimeError(
+                        f'Control loop watchdog exceeded 150 ms ({dt * 1000:.1f} ms) '
+                        f'previous_ms: read={read:.1f} control={control:.1f} publish={publish:.1f} '
+                        f'between={max(0, dt * 1000 - read - control - publish):.1f}'
+                    )
                 for name, (lower, upper) in self.bounds.items():
                     if not lower <= self.positions[name] <= upper:
                         raise RuntimeError(f'{name} crossed safe bounds')
@@ -906,11 +960,17 @@ class MotorDriverNode(Node):
                     self.gesture_step(now, dt)
                 elif self.tracking:
                     self.tracking_step(now, dt)
+            control_end = time.monotonic()
             if self.with_tracker and not self.fault:
                 self.feedback.publish(self.tracking_state())
             if now - self.last_publish > 0.1:
                 self.publish_state(now)
                 self.last_publish = now
+            self.last_cycle = (
+                (read_end - now) * 1000,
+                (control_end - read_end) * 1000,
+                (time.monotonic() - control_end) * 1000,
+            )
         except Exception as exc:
             if not self.fault:
                 self.fail(exc)

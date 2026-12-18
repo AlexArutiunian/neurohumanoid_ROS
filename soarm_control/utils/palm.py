@@ -96,23 +96,25 @@ def open_hand(points):
     return True
 
 
-def palm_point(box, depth, k, flipped):
-    """Depth in metres, already aligned and rotated exactly like the display image."""
+def measure_palm(box, depth, k, flipped):
+    """Return status and optional XYZ from depth aligned to the displayed frame."""
     h, w = depth.shape
     x, y, bw, bh = box
-    if not (x >= 0 and y >= 0 and min(bw, bh) >= 20 and x + bw <= w and y + bh <= h):
-        return None
+    if not (x >= 0 and y >= 0 and x + bw <= w and y + bh <= h):
+        return 'clipped', None
+    if not min(bw, bh) >= 20:
+        return 'too_small', None
     u, v = x + bw / 2, y + bh / 2
     radius = round(min(bw, bh) * 0.16)
     patch = depth[round(v) - radius : round(v) + radius + 1, round(u) - radius : round(u) + radius + 1]
     samples = patch[np.isfinite(patch) & (patch > 0)]
     if not samples.size or samples.size < 0.65 * patch.size:
-        return None
+        return 'no_depth', None
     z = float(np.median(samples))
     if np.percentile(np.abs(samples - z), 85) > 0.035:
-        return None
+        return 'unstable_depth', None
     if not (0.03 <= bw * z / k[0] <= 0.21):
-        return None
+        return 'invalid_size', None
     if flipped:
         u, v = w - 1 - u, h - 1 - v
-    return (float((u - k[2]) * z / k[0]), float((v - k[5]) * z / k[4]), z)
+    return 'ok', (float((u - k[2]) * z / k[0]), float((v - k[5]) * z / k[4]), z)
